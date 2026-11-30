@@ -932,6 +932,7 @@ function resultSummary(result) {
     operationTerminal: result.operationJob?.terminal === true,
     operationRetryable: result.operationJob?.retryable ?? null,
     providerReportedFailure: Boolean(result.providerReportedFailure),
+    retryNotBefore: result.retryNotBefore || null,
     asyncStatus: result.asyncJob?.status || result.asyncFailure?.status || null,
     asyncId: result.asyncJob?.asyncId || result.asyncFailure?.asyncId || null,
     asyncPolicyFailures: result.asyncFailure?.responsePolicy?.failures || [],
@@ -1046,7 +1047,7 @@ export function retryNotBefore(response, now = Date.now()) {
   const raw = response.headers.get("retry-after")?.trim();
   if (!raw) return null;
   const deadline = /^\d+$/.test(raw) ? now + Number(raw) * 1000 : Date.parse(raw);
-  if (!Number.isFinite(deadline) || deadline <= now || deadline > 8.64e15) return null;
+  if (!Number.isFinite(deadline) || deadline <= now) return null;
   return new Date(deadline).toISOString();
 }
 
