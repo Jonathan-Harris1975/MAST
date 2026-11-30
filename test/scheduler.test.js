@@ -7,7 +7,7 @@ import path from "node:path";
 import { baseJobs, collisionSafeAuditClock, HIVE_GOVERNED_REPOSITORIES, jobs, pretriggerJobs } from "../src/jobs.js";
 import { evaluateResponsePolicy } from "../src/response-policy.js";
 import { aimsBaseUrl } from "../src/service-origins.js";
-import { buildRequestHeaders, buildRunKey, dueJobPriority, isTimedJobDue, jobScheduleDue, nextRunForJob, requiredServiceStates, requiredServicesReady, serviceHealthUrl, failedWindowRetryEligible, responseReportsFailure, retryNotBefore, fetchWithRetry } from "../src/scheduler.js";
+import { buildRequestHeaders, buildRunKey, dueJobPriority, isTimedJobDue, jobScheduleDue, nextRunForJob, requiredServiceStates, requiredServicesReady, serviceHealthUrl, failedWindowRetryEligible, responseReportsFailure, retryNotBefore, fetchWithRetry, resultSummary } from "../src/scheduler.js";
 
 function listen(server) {
   return new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -881,8 +881,9 @@ test("durable recovery respects Retry-After and existing backoff", () => {
   assert.equal(deadline, "2026-11-30T10:15:00.000Z");
   const job = { id: "rate-limit-test" };
   const runKey = "test";
-  const state = { recentResults: [{ job: job.id, runKey, ok: false,
-    finishedAt: new Date(now).toISOString(), retryNotBefore: deadline }] };
+  const state = { recentResults: [resultSummary({ job: job.id, runKey, ok: false,
+    finishedAt: new Date(now).toISOString(), retryNotBefore: deadline })] };
+  assert.equal(state.recentResults[0].retryNotBefore, deadline);
   assert.equal(failedWindowRetryEligible(job, runKey, new Date(now + 600000), state), false);
   assert.equal(failedWindowRetryEligible(job, runKey, new Date(now + 900000), state), true);
   const dateResponse = new Response(null, { status: 429,
