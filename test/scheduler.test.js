@@ -7,7 +7,7 @@ import path from "node:path";
 import { baseJobs, collisionSafeAuditClock, HIVE_GOVERNED_REPOSITORIES, jobs, pretriggerJobs } from "../src/jobs.js";
 import { evaluateResponsePolicy } from "../src/response-policy.js";
 import { aimsBaseUrl } from "../src/service-origins.js";
-import { buildRequestHeaders, buildRunKey, dueJobPriority, isTimedJobDue, jobScheduleDue, nextRunForJob, requiredServiceStates, requiredServicesReady, serviceHealthUrl, failedWindowRetryEligible, responseReportsFailure } from "../src/scheduler.js";
+import { buildRequestHeaders, buildRunKey, dueJobPriority, isTimedJobDue, jobScheduleDue, nextRunForJob, requiredServiceStates, requiredServicesReady, serviceHealthUrl, failedWindowRetryEligible, responseReportsFailure, retryNotBefore, fetchWithRetry } from "../src/scheduler.js";
 
 function listen(server) {
   return new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -849,4 +849,43 @@ test("legacy Koyeb Friday audit settings migrate safely without overriding new o
   assert.equal(collisionSafeAuditClock("18:00", "18:00", "19:30"), "19:30");
   assert.equal(collisionSafeAuditClock("11:30", "11:30", "19:00"), "19:00");
   assert.equal(collisionSafeAuditClock("20:15", "12:00", "19:30"), "20:15");
+});
+
+
+test("rate limited scheduler requests do not retry immediately", async () => {
+  let calls = 0;
+  const server = http.createServer((_req, res) => {
+    calls += 1;
+    res.writeHead(429, { "Retry-After": "900" });
+    res.end("rate limited");
+  });
+  await listen(server);
+  try {
+    const response = await fetchWithRetry(
+      `http://127.0.0.1:${server.address().port}/`,
+      { method: "GET" },
+      { requestRetries: 2, requestTimeoutMs: 2000, requestRetryBaseMs: 1 },
+    );
+    assert.equal(response.status, 429);
+    await response.text();
+    assert.equal(calls, 1);
+  } finally {
+    await close(server);
+  }
+});
+
+test("durable recovery respects Retry-After and existing backoff", () => {
+  const now = Date.parse("2026-11-30T10:00:00Z");
+  const response = new Response(null, { status: 429, headers: { "Retry-After": "900" } });
+  const deadline = retryNotBefore(response, now);
+  assert.equal(deadline, "2026-11-30T10:15:00.000Z");
+  const job = { id: "rate-limit-test" };
+  const runKey = "test";
+  const state = { recentResults: [{ job: job.id, runKey, ok: false,
+    finishedAt: new Date(now).toISOString(), retryNotBefore: deadline }] };
+  assert.equal(failedWindowRetryEligible(job, runKey, new Date(now + 600000), state), false);
+  assert.equal(failedWindowRetryEligible(job, runKey, new Date(now + 900000), state), true);
+  const dateResponse = new Response(null, { status: 429,
+    headers: { "Retry-After": "Mon, 30 Nov 2026 10:15:00 GMT" } });
+  assert.equal(retryNotBefore(dateResponse, now), deadline);
 });
