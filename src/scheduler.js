@@ -417,7 +417,9 @@ export function failedWindowRetryEligible(job, runKey, at = new Date(), currentS
   // Space retries across the catch-up window instead of resubmitting every
   // 20-second tick. This is independent of the per-request HTTP retry budget.
   const minutes = [5, 15, 45, 60][Math.min(attempts.length - 1, 3)];
-  return at.getTime() >= lastFinished + minutes * 60_000;
+  const providerDeadline = Date.parse(latest.retryNotBefore || "");
+  return at.getTime() >= Math.max(lastFinished + minutes * 60_000,
+    Number.isFinite(providerDeadline) ? providerDeadline : 0);
 }
 
 export function jobScheduleDue(job, at = new Date(), currentState = state) {
@@ -1039,13 +1041,22 @@ async function fetchWithTimeout(url, options, timeoutMs) {
   }
 }
 
-async function fetchWithRetry(url, options, config) {
+export function retryNotBefore(response, now = Date.now()) {
+  if (response.status !== 429) return null;
+  const raw = response.headers.get("retry-after")?.trim();
+  if (!raw) return null;
+  const deadline = /^\d+$/.test(raw) ? now + Number(raw) * 1000 : Date.parse(raw);
+  if (!Number.isFinite(deadline) || deadline <= now || deadline > 8.64e15) return null;
+  return new Date(deadline).toISOString();
+}
+
+export async function fetchWithRetry(url, options, config) {
   let lastError;
 
   for (let attempt = 0; attempt <= config.requestRetries; attempt += 1) {
     try {
       const response = await fetchWithTimeout(url, options, config.requestTimeoutMs);
-      if (response.ok || ![408, 429, 500, 502, 503, 504].includes(response.status)
+      if (response.ok || ![408, 500, 502, 503, 504].includes(response.status)
           || attempt === config.requestRetries) return response;
       lastError = new Error(`HTTP ${response.status} ${response.statusText}`);
     } catch (error) {
@@ -1417,6 +1428,7 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
       ok: jobOk,
       status: response.status,
       statusText: response.statusText,
+      retryNotBefore: retryNotBefore(response, finishedAt.getTime()),
       responsePreview: responseText.slice(0, 700),
       operationJob,
       operationFailure: operationJob && !operationOk ? {
