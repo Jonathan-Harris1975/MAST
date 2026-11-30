@@ -909,7 +909,7 @@ export async function requestServicePause(serviceKey, { reason = "on-demand-requ
   return { ok: true, service: key, idempotent: false, ...paused };
 }
 
-function resultSummary(result) {
+export function resultSummary(result) {
   return {
     job: result.job,
     group: result.group,
@@ -917,6 +917,7 @@ function resultSummary(result) {
     skipped: Boolean(result.skipped),
     reason: result.reason || null,
     status: result.status || null,
+    retryNotBefore: result.retryNotBefore || null,
     trigger: result.trigger,
     runKey: result.runKey,
     startedAt: result.startedAt,
