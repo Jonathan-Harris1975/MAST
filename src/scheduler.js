@@ -1456,7 +1456,8 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
 
     const terminalOperationFailure = response.ok && !operationOk &&
       operationJob?.terminal === true && operationJob?.retryable === false;
-    const consumeFailureWindow = Boolean(job.consumeFailureWindow && !jobOk) || terminalOperationFailure;
+    const terminalAsyncFailure = response.ok && !asyncOk && asyncJob?.retryable === false;
+    const consumeFailureWindow = Boolean(job.consumeFailureWindow && !jobOk) || terminalOperationFailure || terminalAsyncFailure;
     if (jobOk || terminalSemanticFailure || consumeFailureWindow) {
       // A semantic health failure is a completed diagnostic observation, not a transport
       // failure. Selected governance jobs also consume their window after a returned
