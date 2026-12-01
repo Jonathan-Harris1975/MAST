@@ -1047,7 +1047,7 @@ export function retryNotBefore(response, now = Date.now()) {
   const raw = response.headers.get("retry-after")?.trim();
   if (!raw) return null;
   const deadline = /^\d+$/.test(raw) ? now + Number(raw) * 1000 : Date.parse(raw);
-  if (!Number.isFinite(deadline) || deadline <= now) return null;
+  if (!Number.isFinite(deadline) || deadline <= now || deadline > 8.64e15) return null;
   return new Date(deadline).toISOString();
 }
 
