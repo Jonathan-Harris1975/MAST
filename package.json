@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Consolidated Koyeb scheduler for Jonathan Harris automation triggers.",
   "engines": {
-    "node": "22.23.3",
+    "node": "22.23.5",
     "npm": "10.9.9"
   },
   "scripts": {
