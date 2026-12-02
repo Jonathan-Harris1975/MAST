@@ -909,6 +909,38 @@ export async function requestServicePause(serviceKey, { reason = "on-demand-requ
   return { ok: true, service: key, idempotent: false, ...paused };
 }
 
+function kdpTerminalOutcome(result) {
+  if (result.group !== "kdp") return null;
+  const receipt = result.asyncJob?.result;
+  if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) return null;
+  // Preserve business evidence separately from transport/worker completion.
+  // Do not retain free-form remote error text, per-title data, or credentials.
+  const outcome = {};
+  for (const key of ["ok", "kdpWritesPerformed", "safeToRetryWithoutKdpReconciliation", "complete",
+    "publicPurchaseAvailabilityVerified"]) {
+    if (typeof receipt[key] === "boolean") outcome[key] = receipt[key];
+  }
+  for (const key of ["status", "failureStage"]) {
+    if (typeof receipt[key] === "string" && /^[a-z][a-z0-9_-]{0,63}$/.test(receipt[key])) {
+      outcome[key] = receipt[key];
+    }
+  }
+  for (const key of ["total", "count", "publishedPrintEditions", "examined", "blocked",
+    "belowFloorAtSnapshot", "unverifiedPlanAtSnapshot", "submitted", "completed", "confirmedSignedIn", "pending",
+    "expectedEditions", "remainingToSubmit", "booksConsidered", "processed", "technicalFailures", "listingUpdates"]) {
+    if (Number.isSafeInteger(receipt[key]) && receipt[key] >= 0) outcome[key] = receipt[key];
+  }
+  if (receipt.reportRef?.bucket === "kdp" && typeof receipt.reportRef?.key === "string" &&
+      /^print\/production\/reports\/\d{4}-\d{2}-\d{2}\/\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\.json$/.test(receipt.reportRef.key)) {
+    outcome.reportRef = { bucket: "kdp", key: receipt.reportRef.key };
+  }
+  if ((outcome.publishedPrintEditions === 0 && outcome.examined === 0 && outcome.kdpWritesPerformed === false) ||
+      (outcome.status === "processed" && Array.isArray(receipt.results) && receipt.results.length === 0)) {
+    outcome.noWork = true;
+  }
+  return Object.keys(outcome).length ? outcome : null;
+}
+
 export function resultSummary(result) {
   return {
     job: result.job,
@@ -936,6 +968,7 @@ export function resultSummary(result) {
     asyncStatus: result.asyncJob?.status || result.asyncFailure?.status || null,
     asyncId: result.asyncJob?.asyncId || result.asyncFailure?.asyncId || null,
     asyncPolicyFailures: result.asyncFailure?.responsePolicy?.failures || [],
+    ...(result.group === "kdp" ? { kdpOutcome: kdpTerminalOutcome(result) } : {}),
   };
 }
 

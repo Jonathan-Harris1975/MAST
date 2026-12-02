@@ -664,6 +664,9 @@ const kdpRoyaltyFloorJobs = ["14:35", "16:35", "17:35"].map((time) => aimsPostJo
   targetPath: "/kdp/audit/pricing/royalty-floor/run", authEnv: "AIMS_API_KEY", requiredServices: ["aims"],
   body: { dryRun: false },
   requestRetries: 0,
+  // A status failure or lost response is not proof that the worker made no
+  // price change. Reconcile in the next independent scheduled window instead.
+  consumeFailureWindow: true,
   asyncStatus: {
     responseIdField: "sessionId", statusPath: "/kdp/jobs/audit-royalty-floor/{id}", statusField: "status",
     terminalResponsePolicy: { checks: [
@@ -683,7 +686,7 @@ const kdpPrintPricingJobs = ["15:40", "17:10"].map((time) => aimsPostJob({
     time, timezone: LOCAL_TIME_ZONE, catchUpMinutes: time === "17:10" ? 110 : 15 },
   targetPath: "/kdp/audit/pricing/print/run",
   authEnv: "AIMS_API_KEY", requiredServices: ["aims"],
-  body: { dryRun: false }, requestRetries: 0,
+  body: { dryRun: false }, requestRetries: 0, consumeFailureWindow: true,
   asyncStatus: {
     responseIdField: "sessionId", statusPath: "/kdp/jobs/audit-print-pricing/{id}", statusField: "status",
     terminalResponsePolicy: { checks: [
@@ -742,6 +745,8 @@ const kdpWeeklyJobs = [
       ? ["friday"] : WEEKDAYS_MON_TO_FRI,
       time, timezone: LOCAL_TIME_ZONE, catchUpMinutes: time === "17:05" ? 115 : 45 },
     targetPath: "/kdp/research/updates/run", authEnv: "AIMS_API_KEY", requiredServices: ["aims"],
+    // This route may submit metadata as well as verifying an earlier write.
+    requestRetries: 0, consumeFailureWindow: true,
     asyncStatus: {
       responseIdField: "sessionId", statusPath: "/kdp/jobs/weekly-update-verification/{id}", statusField: "status",
       terminalResponsePolicy: { checks: [{ type: "equals", path: "result.ok", value: true, message: "KDP update verification needs attention." }] },
