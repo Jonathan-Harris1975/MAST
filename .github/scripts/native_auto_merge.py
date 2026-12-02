@@ -110,10 +110,20 @@ def merge_method() -> str:
 
 def enable(pr_node_id: str) -> None:
     method = merge_method()
-    graphql(
-        "mutation($id: ID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: " + method + "}) { pullRequest { number } } }",
-        {"id": pr_node_id},
-    )
+    try:
+        graphql(
+            "mutation($id: ID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: " + method + "}) { pullRequest { number } } }",
+            {"id": pr_node_id},
+        )
+    except RuntimeError as exc:
+        # GitHub returns "unstable status" when the PR doesn't yet meet all
+        # auto-merge requirements (e.g., pending required checks). This is a
+        # transient condition; log and continue instead of failing the job.
+        error_str = str(exc)
+        if "unstable status" in error_str.lower():
+            print(f"PR {pr_node_id} not yet stable for auto-merge; will retry on next reconciliation.")
+            return
+        raise
 
 
 def disable(pr_node_id: str) -> None:
