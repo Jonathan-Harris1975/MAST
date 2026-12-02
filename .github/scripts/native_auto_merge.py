@@ -52,10 +52,25 @@ def request(method: str, path: str, data: dict[str, Any] | None = None) -> Any:
         raise RuntimeError(f"GitHub API HTTP {exc.code}: {message[:500]}") from exc
 
 
+class GraphQLRequestError(RuntimeError):
+    def __init__(self, errors: Any):
+        super().__init__(f"GitHub GraphQL error: {errors}")
+        self.errors = errors
+
+    def is_unstable_pull_request(self) -> bool:
+        return (
+            isinstance(self.errors, list)
+            and len(self.errors) == 1
+            and isinstance(self.errors[0], dict)
+            and str(self.errors[0].get("message", "")).strip().rstrip(".").casefold()
+            == "pull request is in unstable status"
+        )
+
+
 def graphql(query: str, variables: dict[str, Any]) -> Any:
     result = request("POST", "https://api.github.com/graphql", {"query": query, "variables": variables})
     if result.get("errors"):
-        raise RuntimeError(f"GitHub GraphQL error: {result['errors']}")
+        raise GraphQLRequestError(result["errors"])
     return result.get("data", {})
 
 
@@ -108,22 +123,24 @@ def merge_method() -> str:
     raise RuntimeError(f"Repository {REPO} allows no GitHub merge method")
 
 
-def enable(pr_node_id: str) -> None:
+def enable(pr_node_id: str) -> bool:
     method = merge_method()
     try:
-        graphql(
+        result = graphql(
             "mutation($id: ID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: " + method + "}) { pullRequest { number } } }",
             {"id": pr_node_id},
         )
-    except RuntimeError as exc:
-        # GitHub returns "unstable status" when the PR doesn't yet meet all
-        # auto-merge requirements (e.g., pending required checks). This is a
-        # transient condition; log and continue instead of failing the job.
-        error_str = str(exc)
-        if "unstable status" in error_str.lower():
-            print(f"PR {pr_node_id} not yet stable for auto-merge; will retry on next reconciliation.")
-            return
+    except GraphQLRequestError as exc:
+        # GitHub can report mergeability before auto-merge is actually eligible.
+        # This exact transient refusal alone is deferred to scheduled reconciliation.
+        if exc.is_unstable_pull_request():
+            return False
         raise
+    response = (result or {}).get("enablePullRequestAutoMerge") or {}
+    number = (response.get("pullRequest") or {}).get("number")
+    if type(number) is not int or number <= 0:
+        raise RuntimeError("GitHub did not confirm native auto-merge enablement")
+    return True
 
 
 def disable(pr_node_id: str) -> None:
@@ -166,8 +183,10 @@ def reconcile(pr_summary: dict[str, Any]) -> None:
     eligible = eligible_except_mergeability and bool(pr.get("mergeable"))
     if eligible:
         if active_request is None:
-            enable(node_id)
-            print(f"Enabled GitHub native auto-merge for admitted PR #{number} at {sha}.")
+            if enable(node_id):
+                print(f"GitHub accepted native auto-merge for admitted PR #{number} at {sha}.")
+            else:
+                print(f"Deferred native auto-merge for PR #{number}: GitHub reports an unstable status.")
         return
 
     # Only cancel requests with an explicit controller ownership marker.
