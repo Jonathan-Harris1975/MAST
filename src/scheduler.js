@@ -1496,8 +1496,8 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
     // blockers throughout this slot; the next weekday is independent.
     const blockedResearchWindow = job.id === "kdp-weekly-research" && !jobOk &&
       asyncJob?.result?.status === "optimisation_blocked" &&
-      asyncJob.result.technicalFailures === 0;
-    const consumeFailureWindow = Boolean(job.consumeFailureWindow && !jobOk) || terminalOperationFailure || terminalAsyncFailure || blockedResearchWindow;
+      asyncJob?.result?.technicalFailures === 0;
+    const consumeFailureWindow = (job.consumeFailureWindow && !jobOk) || terminalOperationFailure || terminalAsyncFailure || blockedResearchWindow;
     if (jobOk || terminalSemanticFailure || consumeFailureWindow) {
       // A semantic health failure is a completed diagnostic observation, not a transport
       // failure. Selected governance jobs also consume their window after a returned
