@@ -225,6 +225,26 @@ const bookFeatureAssessment = aimsPostJob({
   },
 });
 
+// Bootstrapping jobs cannot activate the normal campaign. AIMS accepts these
+// only for a versioned, single-inbox controlled test without a prior item.
+const controlledOutreachAcceptanceJobs = [
+  aimsPostJob({
+    id: "guest-article-controlled-acceptance", group: "outreach-acceptance",
+    description: "Assess one approved-inbox Guest Article test; never send to prospects.",
+    schedule: boolEnv("MAST_GUEST_ARTICLE_OUTREACH_ENABLED", false) ? { type: "manual" }
+      : { type: "weekly", days: OUTREACH_DAYS, time: "09:05", timezone: LOCAL_TIME_ZONE, catchUpMinutes: 115 },
+    targetPath: "/outreach/guest-article/controlled-assessment", authEnv: "AIMS_API_KEY", requiredServices: ["aims"],
+  }),
+  aimsPostJob({
+    id: "book-feature-controlled-acceptance", group: "outreach-acceptance",
+    description: "Assess one approved-inbox Book Feature test; never send to prospects.",
+    schedule: boolEnv("MAST_BOOK_FEATURE_ASSESSMENT_ENABLED", false) ? { type: "manual" }
+      : { type: "weekly", days: ["tuesday", "thursday"], time: "09:05", timezone: LOCAL_TIME_ZONE, catchUpMinutes: 115 },
+    targetPath: "/outreach/book-feature/controlled-assessment", authEnv: "AIMS_API_KEY", requiredServices: ["aims"],
+    asyncStatus: bookFeatureAssessment.asyncStatus,
+  }),
+];
+
 const cloudflareDailyPurge = aimsPostJob({
   id: "cloudflare-daily-purge",
   group: "cloudflare-maintenance",
@@ -1414,6 +1434,7 @@ export const baseJobs = [
   outreachBatchNext,
   ...outreachScheduledJobs,
   bookFeatureAssessment,
+  ...controlledOutreachAcceptanceJobs,
   cloudflareDailyPurge,
   storageHousekeepingWeekly,
   oneComMailboxCleanup,
