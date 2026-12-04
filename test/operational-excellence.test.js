@@ -41,6 +41,8 @@ test("operator pause during a due-job batch defers remaining work for the next t
   const envNames = ["MAST_STATE_BACKEND", "STATE_FILE", "SCHEDULER_ENABLED", "HIVE_ADMIN_BEARER_TOKEN", "AIMS_API_KEY", "BETWEEN_JOBS_MS"];
   const previous = Object.fromEntries(envNames.map((name) => [name, process.env[name]]));
   const originalFetch = globalThis.fetch;
+  const { jobs } = await import("../src/jobs.js");
+  const originalJobs = jobs.slice();
   let calls = 0;
 
   process.env.MAST_STATE_BACKEND = "local";
@@ -62,6 +64,8 @@ test("operator pause during a due-job batch defers remaining work for the next t
 
   try {
     const scheduler = await import(`../src/scheduler.js?ops-batch-test=${Date.now()}`);
+    // Isolate the sequential operator-control path from detached content jobs.
+    jobs.splice(0, jobs.length, ...originalJobs.filter((job) => job.id.startsWith("hive-") && !job.nonBlocking));
     const at = new Date("2026-10-21T06:15:00.000Z"); // 07:15 Europe/London
     const stopped = await scheduler.runDueJobs({ at, trigger: "operator-control-batch-test" });
 
@@ -78,6 +82,7 @@ test("operator pause during a due-job batch defers remaining work for the next t
     assert.equal(resumed.results[0].job, stopped.deferred[0]);
     assert.equal(calls, 1 + resumed.ran);
   } finally {
+    jobs.splice(0, jobs.length, ...originalJobs);
     globalThis.fetch = originalFetch;
     for (const name of envNames) {
       if (previous[name] === undefined) delete process.env[name];

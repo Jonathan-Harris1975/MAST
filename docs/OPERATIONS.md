@@ -45,9 +45,11 @@ Do not delete run keys during recovery. Full alerting, operator-control and depl
 
 ## Automated content continuity backstops
 
-MAST retains the 10:00 weekday AIMS operation and Friday podcast operation as the canonical creation triggers. Each existing AIMS operation has a daily durable receipt and bounded recovery budget. Confirmed successful tasks are reused, unfinished tasks are recovered, and the force-rerun flag is not used.
+MAST retains the 04:00 weekday AIMS operation and Friday podcast operation as the canonical creation triggers. Each existing AIMS operation has a daily durable receipt and bounded recovery budget. Confirmed successful tasks are reused, unfinished tasks are recovered, and the force-rerun flag is not used.
 
-For each weekday AM window, MAST rechecks at **15:45** and **21:20** Europe/London. The Friday PM podcast window is rechecked at **17:00** and **18:00**. These are guarded reconciliations, not new content runs. Each sends at most one POST per check and inspects the terminal AIMS job, not the HTTP acknowledgement. Backstops carry the canonical operation's idempotency key while retaining distinct scheduler run keys. Speculative HTTP POST retries are disabled for all canonical and backstop operation triggers.
+For each weekday AM window, MAST rechecks at **06:30** and **08:25** Europe/London. The Friday PM podcast window is rechecked at **10:30** and **13:00**. These are guarded reconciliations, not new content runs. Each sends at most one POST per check and inspects the terminal AIMS job, not the HTTP acknowledgement. Backstops carry the canonical operation's idempotency key while retaining distinct scheduler run keys. Speculative HTTP POST retries are disabled for all canonical and backstop operation triggers.
+
+Blotato receives separate AM checks at **07:50 / 09:15** and PM checks at **11:50 / 14:10**. The catch-up windows leave a buffer before the earliest configured post. Friday still prepares weekend videos in its AM operation; the standalone checks do not start weekend content. Recovery takes precedence over other newly due heavy jobs but never interrupts one already running.
 
 For AI Edge weekend delivery, the original Saturday **17:10** and Sunday **05:10** jobs have backstops at **17:25 / 17:40** and **05:25 / 05:40**. These remain before the source-of-truth **17:55 / 05:55** cut-off. AIMS's durable delivery lease treats already-confirmed sends as no-ops and holds ambiguous handoffs for reconciliation.
 

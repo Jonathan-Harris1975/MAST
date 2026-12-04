@@ -88,7 +88,7 @@ test("failed operation windows are paced and backstops reuse the canonical idemp
   assert.equal(jobScheduleDue(operation, new Date("2026-11-13T10:04:00.000Z"), currentState), false);
   assert.equal(jobScheduleDue(operation, new Date("2026-11-13T10:05:00.000Z"), currentState), true);
 
-  const backstopAt = new Date("2026-11-13T15:45:00.000Z");
+  const backstopAt = new Date("2026-11-13T06:30:00.000Z");
   const canonicalKey = buildRunKey(operation, backstopAt);
   const recoveryKey = buildRunKey(backstop, backstopAt);
   assert.notEqual(recoveryKey, canonicalKey, "scheduler identities remain distinct");
@@ -128,7 +128,7 @@ test("all weekday content and podcast windows have two bounded, safe same-day ba
     ? !backstops.some((backstop) => backstop.id === job.sourceJobId) : true),
     "content recovery backstops must not multiply pretrigger jobs");
   for (const day of ["monday", "tuesday", "wednesday", "thursday", "friday"]) {
-    for (const [slot, time] of [["afternoon", "15:45"], ["evening", day === "friday" ? "17:45" : "18:00"]]) {
+    for (const [slot, time] of [["afternoon", "06:30"], ["evening", "08:25"]]) {
       const job = backstops.find((item) => item.id === `operation-${day}-am-${slot}-backstop`);
       assert.ok(job);
       assert.equal(job.schedule.time, time);
@@ -136,7 +136,7 @@ test("all weekday content and podcast windows have two bounded, safe same-day ba
       assert.equal(job.targetPath, `/ops/run/${day}-am`);
     }
   }
-  for (const [slot, time] of [["evening", "17:00"], ["late", "18:00"]]) {
+  for (const [slot, time] of [["evening", "10:30"], ["late", "13:00"]]) {
     const job = backstops.find((item) => item.id === `operation-friday-pm-${slot}-backstop`);
     assert.ok(job);
     assert.equal(job.schedule.time, time);
@@ -145,17 +145,23 @@ test("all weekday content and podcast windows have two bounded, safe same-day ba
   for (const job of backstops) {
     assert.equal(job.schedule.type, "weekly");
     assert.equal(job.schedule.timezone, "Europe/London");
-    const expectedCatchUp = job.id === "operation-friday-pm-late-backstop" ? 30
-      : job.id.endsWith("-am-evening-backstop") ? 60 : 90;
+    const expectedCatchUp = job.id === "operation-friday-pm-late-backstop" ? 35
+      : job.id.endsWith("-am-afternoon-backstop") ? 75 : 45;
     assert.equal(job.schedule.catchUpMinutes, expectedCatchUp);
     const [hour, minute] = job.schedule.time.split(":").map(Number);
-    assert.ok(hour * 60 + minute + job.schedule.catchUpMinutes <= 19 * 60,
-      `${job.id} catch-up window must end by 19:00`);
+    const deadline = job.id.includes("-am-") ? 10 * 60 + 30 : 14 * 60;
+    assert.ok(hour * 60 + minute + job.schedule.catchUpMinutes <= deadline - 25,
+      `${job.id} must leave at least 25 minutes before the earliest posting target`);
     assert.deepEqual(job.requiredServices, ["aims"]);
     assert.equal(job.requestRetries, 0, "never speculate on an ambiguous POST");
     assert.equal(job.consumeFailureWindow, true, "each bounded backstop runs at most once");
     assert.equal(job.authEnv, "AIMS_API_KEY");
   }
+  const first = backstops.find((job) => job.id === "operation-monday-am-afternoon-backstop");
+  assert.equal(isTimedJobDue(first, new Date("2026-07-06T05:29:59Z")), false);
+  assert.equal(isTimedJobDue(first, new Date("2026-07-06T05:30:00Z")), true);
+  assert.equal(isTimedJobDue(first, new Date("2026-07-06T06:46:00Z")), false);
+  assert.equal(isTimedJobDue(first, new Date("2026-07-05T05:30:00Z")), false);
   for (const job of baseJobs.filter((item) => item.group === "operations")) {
     assert.equal(job.requestRetries, 0, "original content requests cannot speculatively replay");
   }
@@ -198,9 +204,9 @@ test("Blotato first and late backstops are weekday-only, idempotent and verify t
   const backstops = baseJobs.filter((job) => job.group === "blotato-recovery");
   assert.equal(backstops.length, 13);
   for (const [id, time, days] of [
-    ["blotato-weekday-am-backstop", "13:00", ["monday", "tuesday", "wednesday", "thursday"]],
-    ["blotato-friday-am-backstop", "13:30", ["friday"]],
-    ["blotato-weekday-am-late-backstop", "17:15", ["monday", "tuesday", "wednesday", "thursday", "friday"]],
+    ["blotato-weekday-am-backstop", "07:50", ["monday", "tuesday", "wednesday", "thursday"]],
+    ["blotato-friday-am-backstop", "07:50", ["friday"]],
+    ["blotato-weekday-am-late-backstop", "09:15", ["monday", "tuesday", "wednesday", "thursday", "friday"]],
   ]) {
     const am = backstops.find((job) => job.id === id);
     assert.ok(am);
@@ -217,7 +223,7 @@ test("Blotato first and late backstops are weekday-only, idempotent and verify t
     ["wednesday", "ai-at-work"], ["thursday", "reality-check"],
     ["friday", "ai-playbook"],
   ]) {
-    for (const [suffix, time] of [["backstop", "16:30"], ["late-backstop", "21:15"]]) {
+    for (const [suffix, time] of [["backstop", "11:50"], ["late-backstop", "14:10"]]) {
       const pm = backstops.find((job) => job.id === `blotato-${day}-pm-${suffix}`);
       assert.ok(pm);
       assert.deepEqual(pm.schedule.days, [day]);
@@ -228,7 +234,11 @@ test("Blotato first and late backstops are weekday-only, idempotent and verify t
   for (const job of backstops) {
     assert.equal(job.schedule.type, "weekly");
     assert.equal(job.schedule.timezone, "Europe/London");
-    assert.equal(job.schedule.catchUpMinutes, 90);
+    const [hour, minute] = job.schedule.time.split(":").map(Number);
+    const am = job.targetPath === "/blotato/autoshorts/schedule";
+    const startToAir = (am ? 10 * 60 + 30 : 16 * 60 + 30) - hour * 60 - minute;
+    assert.ok(startToAir - job.schedule.catchUpMinutes >= (am ? 40 : 90));
+    assert.equal(job.schedule.catchUpMinutes, am ? (job.id.includes("late") ? 35 : 30) : 50);
     assert.equal(job.authEnv, "AIMS_API_KEY");
     assert.equal(job.requestRetries, 0);
     assert.equal(job.consumeFailureWindow, true);
@@ -682,6 +692,8 @@ test("schedule eligibility remains visible even when the lifecycle ledger is sta
 test("resume jobs are prioritised before audit work and pause jobs", () => {
   assert.equal(dueJobPriority({ lifecycle: { action: "resume" } }), 0);
   assert.equal(dueJobPriority({ group: "audits" }), 1);
+  assert.ok(dueJobPriority({ group: "operations" }) < dueJobPriority({ group: "operations-backstop" }));
+  assert.ok(dueJobPriority({ group: "blotato-recovery" }) < dueJobPriority({ group: "kdp" }));
   assert.equal(dueJobPriority({ lifecycle: { action: "pause" } }), 2);
 });
 

@@ -6,6 +6,9 @@ export const USER_AGENT = "Jonathan-Harris-MAST/1.2.3 (+https://jonathan-harris.
 
 const EVERY_DAY = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
 const WEEKDAYS_MON_TO_FRI = ["monday", "tuesday", "wednesday", "thursday", "friday"];
+// Keep these opening times aligned with AIMS services/ops/contentRecoverySchedule.js.
+const CONTENT_AM_RECOVERY_SLOTS = [["06:30", "afternoon", 75], ["08:25", "evening", 45]];
+const PODCAST_FRIDAY_RECOVERY_SLOTS = [["10:30", "evening", 45], ["13:00", "late", 35]];
 const OUTREACH_DAYS = ["monday", "wednesday", "friday"];
 const AM_OPERATION_TIME = String(process.env.MAST_AM_OPERATION_TIME || "04:00");
 const AM_OPERATION_CATCH_UP_MINUTES = Math.max(0, Number(process.env.MAST_AM_OPERATION_CATCH_UP_MINUTES || 180));
@@ -880,17 +883,16 @@ const blotatoRecoveryStatus = {
   },
 };
 const blotatoRecoveryJobs = [
-  // Friday podcast owns 12:30; keep Friday AM video recovery at 13:30
-  // instead of launching two expensive AIMS operations together.
-  ...[["13:00", WEEKDAYS_MON_TO_FRI.slice(0, 4), "blotato-weekday-am-backstop"],
-    ["13:30", ["friday"], "blotato-friday-am-backstop"],
-    ["17:15", WEEKDAYS_MON_TO_FRI, "blotato-weekday-am-late-backstop"]]
-    .map(([time, days, id]) => aimsPostJob({
+  // Both opportunities leave uptake time before the 10:30 AM publish slot.
+  ...[["07:50", WEEKDAYS_MON_TO_FRI.slice(0, 4), "blotato-weekday-am-backstop", 30],
+    ["07:50", ["friday"], "blotato-friday-am-backstop", 30],
+    ["09:15", WEEKDAYS_MON_TO_FRI, "blotato-weekday-am-late-backstop", 35]]
+    .map(([time, days, id, catchUpMinutes]) => aimsPostJob({
     id,
     group: "blotato-recovery",
     description: `${time} weekday check: retry the existing AM Blotato slot without a duplicate paid render.`,
     schedule: { type: "weekly", days, time,
-      timezone: LOCAL_TIME_ZONE, catchUpMinutes: 90 },
+      timezone: LOCAL_TIME_ZONE, catchUpMinutes },
     targetPath: "/blotato/autoshorts/schedule",
     authEnv: "AIMS_API_KEY", requiredServices: ["aims"],
     asyncStatus: blotatoRecoveryStatus,
@@ -900,12 +902,12 @@ const blotatoRecoveryJobs = [
     ["monday", "news-insight"], ["tuesday", "model-verdict"],
     ["wednesday", "ai-at-work"], ["thursday", "reality-check"],
     ["friday", "ai-playbook"],
-  ].flatMap(([day, lane]) => ["16:30", "21:15"].map((time, index) => aimsPostJob({
+  ].flatMap(([day, lane]) => ["11:50", "14:10"].map((time, index) => aimsPostJob({
     id: index === 0 ? `blotato-${day}-pm-backstop` : `blotato-${day}-pm-late-backstop`,
     group: "blotato-recovery",
     description: `${time} ${day} check: recover the existing PM ${lane} short, never duplicate publication.`,
     schedule: { type: "weekly", days: [day], time,
-      timezone: LOCAL_TIME_ZONE, catchUpMinutes: 90 },
+      timezone: LOCAL_TIME_ZONE, catchUpMinutes: 50 },
     targetPath: `/blotato/shorts/${lane}/schedule`,
     authEnv: "AIMS_API_KEY", requiredServices: ["aims"],
     asyncStatus: blotatoRecoveryStatus,
@@ -1377,18 +1379,19 @@ const operationWindowJobs = [
 ];
 
 
-// Governed same-day backstops for EVERY AIMS content operation, not just video.
+// Governed pre-publication backstops for every AIMS content operation, not just video.
+// Keep the legacy job IDs so operational controls and historical receipts still map.
 // The original operation receipt is the idempotency boundary. A successful
 // window is a no-op; incomplete windows resume only unfinished tasks through
 // AIMS's durable receipt and its bounded recovery budget. Never force-replay.
 const operationContentBackstops = [
   ...["monday", "tuesday", "wednesday", "thursday", "friday"].flatMap((day) =>
-    [["15:45", "afternoon"], [day === "friday" ? "17:45" : "18:00", "evening"]].map(([time, slot]) => aimsPostJob({
+    CONTENT_AM_RECOVERY_SLOTS.map(([time, slot, catchUpMinutes]) => aimsPostJob({
       id: `operation-${day}-am-${slot}-backstop`,
       group: "operations-backstop",
       description: `Reconcile and recover unfinished ${day} AM content, without rerunning confirmed successes.`,
       schedule: { type: "weekly", days: [day], time, timezone: LOCAL_TIME_ZONE,
-        catchUpMinutes: slot === "evening" ? 60 : 90 },
+        catchUpMinutes },
       targetPath: `/ops/run/${day}-am`,
       operationRecoveryOf: `operation-${day}-am`,
       authEnv: "AIMS_API_KEY",
@@ -1396,12 +1399,12 @@ const operationContentBackstops = [
       requestRetries: 0,
       consumeFailureWindow: true,
     }))),
-  ...[["17:00", "evening"], ["18:00", "late"]].map(([time, slot]) => aimsPostJob({
+  ...PODCAST_FRIDAY_RECOVERY_SLOTS.map(([time, slot, catchUpMinutes]) => aimsPostJob({
     id: `operation-friday-pm-${slot}-backstop`,
     group: "operations-backstop",
     description: "Reconcile and resume the original Friday podcast operation without a duplicate episode.",
     schedule: { type: "weekly", days: ["friday"], time, timezone: LOCAL_TIME_ZONE,
-      catchUpMinutes: time === "18:00" ? 30 : 90 },
+      catchUpMinutes },
     targetPath: "/ops/run/friday-pm",
     operationRecoveryOf: "operation-friday-pm",
     authEnv: "AIMS_API_KEY",
