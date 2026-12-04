@@ -14,9 +14,9 @@ test("controlled acceptance fallback uses only guarded assessment routes before 
     assert.equal(url.search, "");
     assert.equal(job.authEnv, "AIMS_API_KEY");
     if (regular.schedule.type === "manual") {
-      assert.deepEqual(job.schedule, { type: "weekly", days, time: "09:05", timezone: "Europe/London", catchUpMinutes: 115 });
-    } else {
       assert.deepEqual(job.schedule, { type: "manual" });
+    } else {
+      assert.deepEqual(job.schedule, { type: "weekly", days, time: "09:05", timezone: "Europe/London", catchUpMinutes: 115 });
     }
     if (job.asyncStatus) assert.deepEqual(job.asyncStatus, regular.asyncStatus);
   }
