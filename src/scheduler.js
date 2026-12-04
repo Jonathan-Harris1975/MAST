@@ -1586,6 +1586,10 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
 export function dueJobPriority(job) {
   if (job?.lifecycle?.action === "resume") return 0;
   if (job?.lifecycle?.action === "pause") return 2;
+  // Give deadline-bound content first access to a free lane when several
+  // jobs become due together. Never interrupt or bypass an active lane owner.
+  if (job?.group === "operations") return 0.25;
+  if (["operations-backstop", "blotato-recovery"].includes(job?.group)) return 0.5;
   return 1;
 }
 

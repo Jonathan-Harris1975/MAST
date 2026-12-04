@@ -6,9 +6,9 @@
 
 ## Evidence and scheduling decisions
 
-Read-only production R2 observation: `metasystem/state/mast/scheduler-state.json` (17 November, 08:06 UTC). Its 80-entry rolling result history is **not** a comprehensive historical duration database. It showed Monday 16 November's weekly KDP public audit finishing in about 1.8 minutes, metadata sync in about 9.2 minutes, and a 10:00 AIMS content operation returning after 13.7 minutes with terminal content failures. The historical afternoon Outreach trigger returned 429 and was retired as part of the current three-session schedule. The Friday podcast now starts at 12:30 and the Friday Blotato AM backstop at 13:30, avoiding simultaneous launches.
+Read-only production R2 observation: `metasystem/state/mast/scheduler-state.json` (17 November, 08:06 UTC). Its 80-entry rolling result history is **not** a comprehensive historical duration database. It showed Monday 16 November's weekly KDP public audit finishing in about 1.8 minutes, metadata sync in about 9.2 minutes, and a 10:00 AIMS content operation returning after 13.7 minutes with terminal content failures. The historical afternoon Outreach trigger returned 429 and was retired as part of the current three-session schedule. This is historical load evidence, not the current timetable.
 
-Schedule changes preserve existing daily content generation, publishing controls, KDP research and print throughput. The primary AIMS content window stays at 10:00 and the Friday podcast at 12:30. The weekday workload has different service-level risk and must not be declared safe based on non-overlapping clock times alone.
+Schedule changes preserve existing daily content generation, publishing controls, KDP research and print throughput. The primary AIMS content window defaults to 04:00 and the Friday podcast to 07:00. The weekday workload has different service-level risk and must not be declared safe based on non-overlapping clock times alone.
 
 ## Target weekday starts
 
@@ -17,28 +17,22 @@ Schedule changes preserve existing daily content generation, publishing controls
 | 02:00 | Cloudflare cache purge | Cloudflare cache purge | Cloudflare cache purge | Cloudflare cache purge | Cloudflare cache purge |
 | 06:00–07:05 | HIVE daily plus weekly health/governance checks, staggered | HIVE daily checks, staggered | HIVE daily checks, staggered | HIVE daily checks, staggered | HIVE daily checks, staggered |
 | 09:00 | Outreach | — | Outreach | — | Outreach |
-| 10:00 | AIMS content creation; newsletter, Zernio, Blotato and blog tasks are internally ordered | Same | Same | Same | AIMS creation and weekend content preparation |
+| 04:00 | AIMS content creation; newsletter, Zernio, Blotato and blog tasks are internally ordered | Same | Same | Same | AIMS creation and weekend content preparation |
 | 11:15 | AI Edge Zernio promo | — | AI Edge Zernio promo | — | AI Edge Zernio promo |
 | 12:00 | Weekly KDP public audit | KDP research (authenticated update slots do **not** start at 12:05) | KDP research (authenticated update slots do **not** start at 12:05) | KDP research (authenticated update slots do **not** start at 12:05) | No scheduled KDP research |
 | 12:15 | KDP signed-in metadata synchronisation | — | — | — | — |
-| 12:30 | — | — | — | — | Friday podcast operation |
-| 13:00 | AM video recovery | AM video recovery | AM video recovery | AM video recovery | — |
-| 13:30 | — | — | — | — | Friday AM video recovery |
+| 07:00 | — | — | — | — | Friday podcast operation |
 | 13:05, 14:05 | KDP update verification | KDP update verification after research has started | KDP update verification after research has started | KDP update verification after research has started | KDP update verification plus Friday 12:05 recovery |
 | 14:30 | Independent Zernio weekly mini-series | — | — | Thursday only: independent podcast social promotion | — |
 | 15:20 | KDP update verification (moved from 16:05) | Same | Same | Same | Same |
 | 15:30 | KDP print preflight | — | — | — | — |
-| 15:45 | AIMS content recovery/backstop | Same | Same | Same | Same |
-| 16:30 | Blotato PM backstop | Same | Same | Same | Same |
 | 16:35, 18:35, 21:00 | Kindle royalty-floor reconciliation | Same | Same | Same | — |
-| 17:15 | Late AM video recovery | Same | Same | Same | Same |
 | 17:40, 19:40 | Published paperback/hardback price maintenance | Same | Same | Same | — |
-| 17:00 | — | — | — | — | First podcast recovery |
 | 19:00 / 19:30 | — | — | — | — | RAMS resume / monthly website or AIMS audit, first or second Friday only |
 | 20:05 | KDP update verification | Same | Same | Same | Same |
-| 21:15 / 21:20 | Late PM video recovery / content operation recovery | Same | Same | Same | Same |
 | 22:15 | KDP print production, up to three books per night | Same | Same | Same | No existing-book print publishing |
-| 18:00 | — | — | — | — | Final podcast recovery before 19:00 RAMS restart |
+
+Weekday recovery starts are **06:30 / 08:25** for the existing AM operation, **07:50 / 09:15** for AM Blotato, and **11:50 / 14:10** for PM Blotato. The existing Friday podcast is checked at **10:30 / 13:00**. Catch-up ends at 09:10 for the latest whole-AM check, 09:50 for AM video, 15:00 for PM video, and 13:35 for the podcast. All are London time. These are additional recovery opportunities for existing slots, not new publication times.
 
 **Every day**, including weekends: KDP also has 13:05, 14:05, 15:20 and 20:05 verification. The 12:05 slot is now Friday–Sunday only. This avoids signing in at the start of Tuesday–Thursday's 12:00 research work while preserving in-window 13:05/14:05 recovery.
 

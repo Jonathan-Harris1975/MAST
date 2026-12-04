@@ -49,7 +49,7 @@ test("whole-operation backstop waits for a real child result and never double-di
     const base = baseJobs.find((item) => item.id === "operation-friday-am-afternoon-backstop");
     assert.ok(base);
     const job = { ...base, url: `http://127.0.0.1:${server.address().port}/ops/run/friday-am` };
-    const at = new Date("2026-11-13T15:45:00.000Z");
+    const at = new Date("2026-11-13T06:30:00.000Z");
     const first = await runJob(job, { at, trigger: "regression" });
     assert.equal(first.ok, true);
     assert.equal(first.operationJob.status, "completed");
@@ -59,12 +59,14 @@ test("whole-operation backstop waits for a real child result and never double-di
     assert.equal(posts, 1, "already-settled recovery must not re-POST");
 
     failed = true;
-    const lateJob = { ...job, id: "operation-friday-am-evening-backstop" };
-    const late = await runJob(lateJob, { at: new Date("2026-11-13T21:20:00.000Z"), trigger: "regression" });
+    const lateBase = baseJobs.find((item) => item.id === "operation-friday-am-evening-backstop");
+    assert.ok(lateBase);
+    const lateJob = { ...lateBase, url: job.url };
+    const late = await runJob(lateJob, { at: new Date("2026-11-13T08:25:00.000Z"), trigger: "regression" });
     assert.equal(late.ok, false);
     assert.equal(late.operationFailure.status, "completed-with-failures");
     assert.equal(posts, 2);
-    const repeatedFailure = await runJob(lateJob, { at: new Date("2026-11-13T21:20:00.000Z"), trigger: "regression" });
+    const repeatedFailure = await runJob(lateJob, { at: new Date("2026-11-13T08:25:00.000Z"), trigger: "regression" });
     assert.equal(repeatedFailure.skipped, true, "a failing backstop must not hammer the provider on each tick");
     assert.equal(posts, 2);
   } finally {
