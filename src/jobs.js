@@ -231,15 +231,17 @@ const controlledOutreachAcceptanceJobs = [
   aimsPostJob({
     id: "guest-article-controlled-acceptance", group: "outreach-acceptance",
     description: "Assess one approved-inbox Guest Article test; never send to prospects.",
-    schedule: boolEnv("MAST_GUEST_ARTICLE_OUTREACH_ENABLED", false) ? { type: "manual" }
-      : { type: "weekly", days: OUTREACH_DAYS, time: "09:05", timezone: LOCAL_TIME_ZONE, catchUpMinutes: 115 },
+    schedule: boolEnv("MAST_GUEST_ARTICLE_OUTREACH_ENABLED", false)
+      ? { type: "weekly", days: OUTREACH_DAYS, time: "09:05", timezone: LOCAL_TIME_ZONE, catchUpMinutes: 115 }
+      : { type: "manual" },
     targetPath: "/outreach/guest-article/controlled-assessment", authEnv: "AIMS_API_KEY", requiredServices: ["aims"],
   }),
   aimsPostJob({
     id: "book-feature-controlled-acceptance", group: "outreach-acceptance",
     description: "Assess one approved-inbox Book Feature test; never send to prospects.",
-    schedule: boolEnv("MAST_BOOK_FEATURE_ASSESSMENT_ENABLED", false) ? { type: "manual" }
-      : { type: "weekly", days: ["tuesday", "thursday"], time: "09:05", timezone: LOCAL_TIME_ZONE, catchUpMinutes: 115 },
+    schedule: boolEnv("MAST_BOOK_FEATURE_ASSESSMENT_ENABLED", false)
+      ? { type: "weekly", days: ["tuesday", "thursday"], time: "09:05", timezone: LOCAL_TIME_ZONE, catchUpMinutes: 115 }
+      : { type: "manual" },
     targetPath: "/outreach/book-feature/controlled-assessment", authEnv: "AIMS_API_KEY", requiredServices: ["aims"],
     asyncStatus: bookFeatureAssessment.asyncStatus,
   }),
