@@ -16,12 +16,12 @@ test("live print production dispatches the AIMS publishing worker Monday–Thurs
   assert.equal(job.authEnv, "AIMS_API_KEY");
   assert.equal(job.requestRetries, 0);
   assert.equal(job.asyncStatus.statusPath, "/kdp/jobs/print-production/{id}");
-  assert.deepEqual(job.asyncStatus.terminalResponsePolicy.checks.map(({ path, value }) => ({ path, value })), [
+  assert.deepEqual(job.asyncStatus.terminalResponsePolicy.checks.map(({ path, value, values }) => values ? ({ path, values }) : ({ path, value })), [
     { path: "result.ok", value: true },
     { path: "result.schemaVersion", value: 1 },
-    { path: "result.capacity.weeklyLimitPerFormat", value: 10 },
+    { path: "result.capacity.weeklyLimitPerFormat", values: [1, 2] },
     { path: "result.maxBooksPerRun", value: 3 },
-    { path: "result.quotaUsageAfter.weeklyLimitPerFormat", value: 10 },
+    { path: "result.quotaUsageAfter.weeklyLimitPerFormat", value: 2 },
     { path: "result.externalWeeklyLimitDetected", value: false },
   ]);
   assert.ok(!baseJobs.some(item => item.id === "kdp-print-rollout-capacity-plan"),
