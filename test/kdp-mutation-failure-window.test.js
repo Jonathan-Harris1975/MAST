@@ -29,6 +29,12 @@ test("KDP terminal failures do not resubmit a durable slot; completion is separa
       res.end(JSON.stringify({ sessionId: "worker-session-" + posts.length }));
       return;
     }
+    if (req.url.startsWith("/kdp/jobs/weekly-research/")) {
+      res.end(JSON.stringify({ status: "completed", result: {
+        ok: false, status: "optimisation_blocked", technicalFailures: 0, listingUpdates: 0,
+      } }));
+      return;
+    }
     if (req.url.startsWith("/kdp/jobs/audit-print-pricing/")) {
       res.end(JSON.stringify({ status: "completed", result: {
         ok: true, schemaVersion: 1, examined: 0, publishedPrintEditions: 0, kdpWritesPerformed: false,
@@ -81,6 +87,19 @@ test("KDP terminal failures do not resubmit a durable slot; completion is separa
     const noOp = await afterRestart(print, { at: new Date("2026-12-02T17:10:00Z"), trigger: "test" });
     assert.equal(noOp.ok, true, "the worker completed; that is not a verified price correction");
     assert.equal(posts.length, 3);
+
+    const research = realJob("kdp-weekly-research");
+    const blocked = await afterRestart(research, { at: new Date("2026-12-02T12:00:00Z"), trigger: "test" });
+    assert.equal(blocked.ok, false);
+    const repeated = await afterRestart(research, { at: new Date("2026-12-02T12:30:00Z"), trigger: "test" });
+    assert.equal(repeated.reason, "already-ran-for-this-schedule-window");
+    assert.equal(posts.length, 4);
+    const next = await afterRestart(research, { at: new Date("2026-12-03T12:00:00Z"), trigger: "test" });
+    assert.equal(next.ok, false);
+    assert.equal(posts.length, 5);
+    assert.deepEqual(resultSummary({ group: "kdp", asyncJob: { result: {
+      ok: true, status: "quota_deferred", kdpWritesPerformed: false, quotaDeferred: 4, submitted: 0,
+    } } }).kdpOutcome, { ok: true, status: "quota_deferred", kdpWritesPerformed: false, quotaDeferred: 4, submitted: 0, noWork: true });
 
     const stateText = await readFile(process.env.STATE_FILE, "utf8");
     const durable = JSON.parse(stateText).recentResults;

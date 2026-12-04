@@ -927,7 +927,7 @@ function kdpTerminalOutcome(result) {
   }
   for (const key of ["total", "count", "publishedPrintEditions", "examined", "blocked",
     "belowFloorAtSnapshot", "unverifiedPlanAtSnapshot", "submitted", "completed", "confirmedSignedIn", "pending",
-    "expectedEditions", "remainingToSubmit", "booksConsidered", "processed", "technicalFailures", "listingUpdates"]) {
+    "expectedEditions", "remainingToSubmit", "booksConsidered", "processed", "technicalFailures", "listingUpdates", "quotaDeferred", "metadataRetriesPending", "metadataRetryExhausted"]) {
     if (Number.isSafeInteger(receipt[key]) && receipt[key] >= 0) outcome[key] = receipt[key];
   }
   if (receipt.reportRef?.bucket === "kdp" && typeof receipt.reportRef?.key === "string" &&
@@ -938,6 +938,7 @@ function kdpTerminalOutcome(result) {
       (outcome.status === "processed" && Array.isArray(receipt.results) && receipt.results.length === 0)) {
     outcome.noWork = true;
   }
+  if (outcome.status === "quota_deferred" && outcome.ok === true && outcome.kdpWritesPerformed === false && outcome.quotaDeferred > 0 && outcome.submitted === 0) outcome.noWork = true;
   return Object.keys(outcome).length ? outcome : null;
 }
 
@@ -1490,7 +1491,13 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
     const terminalOperationFailure = response.ok && !operationOk &&
       operationJob?.terminal === true && operationJob?.retryable === false;
     const terminalAsyncFailure = response.ok && !asyncOk && asyncJob?.retryable === false;
-    const consumeFailureWindow = Boolean(job.consumeFailureWindow && !jobOk) || terminalOperationFailure || terminalAsyncFailure;
+    // The durable AIMS research worker has already exhausted or deferred
+    // metadata recovery for this tick. Do not replay known dependency
+    // blockers throughout this slot; the next weekday is independent.
+    const blockedResearchWindow = job.id === "kdp-weekly-research" && !jobOk &&
+      asyncJob?.result?.status === "optimisation_blocked" &&
+      asyncJob?.result?.technicalFailures === 0;
+    const consumeFailureWindow = (job.consumeFailureWindow && !jobOk) || terminalOperationFailure || terminalAsyncFailure || blockedResearchWindow;
     if (jobOk || terminalSemanticFailure || consumeFailureWindow) {
       // A semantic health failure is a completed diagnostic observation, not a transport
       // failure. Selected governance jobs also consume their window after a returned
