@@ -729,9 +729,9 @@ const kdpWeeklyJobs = [
       terminalResponsePolicy: { checks: [
         { type: "equals", path: "result.ok", value: true, message: "KDP live print production returned blocked or uncertain editions." },
         { type: "equals", path: "result.schemaVersion", value: 1, message: "KDP print production did not return the live worker contract." },
-        { type: "equals", path: "result.capacity.weeklyLimitPerFormat", value: 10, message: "The AIMS runtime KDP print weekly limit has not been set to ten." },
+        { type: "oneOf", path: "result.capacity.weeklyLimitPerFormat", values: [1, 2], message: "The AIMS runtime KDP print weekly limit exceeds the published ceiling or is missing." },
         { type: "equals", path: "result.maxBooksPerRun", value: 3, message: "KDP print production is not configured to process three books per evening." },
-        { type: "equals", path: "result.quotaUsageAfter.weeklyLimitPerFormat", value: 10, message: "KDP print weekly quota ceiling is not configured to ten per format." },
+        { type: "equals", path: "result.quotaUsageAfter.weeklyLimitPerFormat", value: 2, message: "KDP print quota ledger does not enforce the published two-per-format ceiling." },
         { type: "equals", path: "result.externalWeeklyLimitDetected", value: false, message: "KDP rejected the requested print publication rate: stop and review account limit." },
       ] },
     },
