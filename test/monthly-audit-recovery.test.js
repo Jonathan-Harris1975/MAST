@@ -132,3 +132,45 @@ test("persisted audit recovery admits once per slot, refuses partial success, an
     await rm(tmp, { recursive: true, force: true });
   }
 });
+
+test("end-of-window notice is deadline-gated, retries one stable event after restart, and records delivery", async () => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), "mast-monthly-alert-"));
+  const stateFile = path.join(temp, "state.json");
+  try {
+    process.env.MAST_STATE_BACKEND = "local";
+    process.env.STATE_FILE = stateFile;
+    const first = await import("../src/scheduler.js?monthly-alert-first");
+    await first.loadState();
+    const events = [];
+    await first.reconcileMonthlyAuditNotices(at("18", "11:59"), async () => events.push("before-deadline"));
+    await first.reconcileMonthlyAuditNotices(at("18", "12:00"), async (event) => {
+      const state = JSON.parse(await readFile(stateFile, "utf8"));
+      events.push([event.event_id, event.severity, state.monthlyAuditNotices.website.outcome]);
+      throw new Error("Mock delivery failure");
+    });
+    assert.equal(JSON.parse(await readFile(stateFile, "utf8")).monthlyAuditNotices.website.outcome, "delivery_failed");
+    const restarted = await import("../src/scheduler.js?monthly-alert-restart");
+    await restarted.loadState();
+    await restarted.reconcileMonthlyAuditNotices(at("18", "12:29"), async () => events.push("premature-retry"));
+    await restarted.reconcileMonthlyAuditNotices(at("18", "12:30"), async (event) => {
+      const state = JSON.parse(await readFile(stateFile, "utf8"));
+      events.push([event.event_id, event.severity, state.monthlyAuditNotices.website.outcome]);
+      return { ok: true, status: 202 };
+    });
+    await restarted.reconcileMonthlyAuditNotices(at("18", "18:00"), async () => events.push("repeat-after-delivery"));
+    assert.deepEqual(events, Array(2).fill(["mast:monthly-audit-unverified:website:2026-12", "critical", "attempting"]));
+    const state = JSON.parse(await readFile(stateFile, "utf8"));
+    assert.equal(state.monthlyAuditNotices.website.outcome, "delivered");
+    assert.equal(state.monthlyAuditNotices.website.providerStatus, 202);
+    assert.equal(state.monthlyAuditNotices.website.attempts, 2);
+    assert.equal(first.monthlyAuditNoticeDue(website, at("19", "12:00"), { monthlyAuditNotices: {
+      website: { month: "2026-12", attempts: 3, outcome: "delivery_failed" },
+    } }), null);
+    assert.equal(first.monthlyAuditNoticeDue(content, at("25", "12:00"), { completedMonthlyAudits: {
+      content: { month: "2026-12" },
+    } }), null);
+    assert.equal(first.monthlyAuditNoticeDue(website, new Date("2027-01-01T23:00:00Z"), {}), null);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});

@@ -50,6 +50,7 @@ const DEFAULT_STATE = {
   lastTickAt: null,
   lastRunKeys: {},
   completedMonthlyAudits: {},
+  monthlyAuditNotices: {},
   intervalLastRunAt: {},
   recentResults: [],
   failureStreaks: {},
@@ -344,6 +345,32 @@ function monthlyRecoverySettled(job, at, currentState) {
   return currentState.completedMonthlyAudits?.[actualJob.monthlyAuditKind]?.month === localAuditMonth(actualJob, at);
 }
 
+export function monthlyAuditNoticeDue(job, at, currentState) {
+  if (!job?.monthlyAuditRecovery || monthlyRecoverySettled(job, at, currentState)) return null;
+  const parts = localParts(at, job.schedule.timezone || LOCAL_TIME_ZONE);
+  const month = parts.date.slice(0, 7);
+  const first = parseCalendarDate(`${month}-01`);
+  const weekday = WEEKDAY_NAMES.indexOf(job.schedule.weekday);
+  if (!first || weekday < 0) return null;
+  const anchor = ((weekday - first.getUTCDay() + 7) % 7) + (job.schedule.occurrence - 1) * 7;
+  const lastSlot = (job.schedule.offsetDays || [])
+    .map((days) => addCalendarDays(`${month}-01`, anchor + days))
+    .filter((date) => date?.slice(0, 7) === month).sort().at(-1);
+  const deadline = lastSlot && addCalendarDays(lastSlot, 1);
+  // Give final-slot status polling the overnight window. This emits a
+  // notification only, never another audit admission.
+  if (!deadline || deadline.slice(0, 7) !== month
+      || parts.date < deadline || (parts.date === deadline && parts.time < "12:00")) return null;
+  const prior = currentState.monthlyAuditNotices?.[job.monthlyAuditKind];
+  const attempts = prior?.month === month ? prior.attempts : 0;
+  if (prior?.month === month && (prior.outcome === "delivered" || !Number.isSafeInteger(attempts) || attempts >= 3)) return null;
+  if (attempts > 0) {
+    const nextAt = Date.parse(prior.lastAttemptAt) + (attempts === 1 ? 30 : 120) * 60_000;
+    if (!Number.isFinite(nextAt) || at.getTime() < nextAt) return null;
+  }
+  return { month, attempts, lastSlot };
+}
+
 export function isTimedJobDue(job, at = new Date(), currentState = state) {
   const schedule = job.schedule || {};
   if (!schedule || schedule.type === "interval" || schedule.type === "manual") return false;
@@ -516,6 +543,7 @@ function hydrateState(existing) {
     ...existing,
     lastRunKeys: existing?.lastRunKeys || {},
     completedMonthlyAudits: existing?.completedMonthlyAudits || {},
+    monthlyAuditNotices: existing?.monthlyAuditNotices || {},
     intervalLastRunAt: existing?.intervalLastRunAt || {},
     recentResults: Array.isArray(existing?.recentResults) ? existing.recentResults : [],
     failureStreaks: existing?.failureStreaks || {},
@@ -1682,6 +1710,51 @@ export function dueJobPriority(job) {
   return 1;
 }
 
+export async function reconcileMonthlyAuditNotices(at, sendEvent = sendOperationalEvent) {
+  for (const job of jobs) {
+    const due = monthlyAuditNoticeDue(job, at, state);
+    if (!due) continue;
+    const auditKind = job.monthlyAuditKind;
+    if (jobs.some((candidate) => candidate.monthlyAuditKind === auditKind
+        && (runningJobs.has(candidate.id) || pendingExecutionLanes.get(candidate.executionLane) === candidate.id))) continue;
+    const { month, attempts, lastSlot } = due;
+    const prior = state.monthlyAuditNotices[auditKind];
+    const eventId = `mast:monthly-audit-unverified:${auditKind}:${month}`;
+    const marker = { month, eventId, attempts: attempts + 1, lastAttemptAt: at.toISOString(), outcome: "attempting" };
+    state.monthlyAuditNotices = { ...state.monthlyAuditNotices, [auditKind]: marker };
+    try {
+      // Reserve a bounded attempt before notifying; retry the same event
+      // identity when delivery was uncertain, without ever retrying paid work.
+      await saveState();
+    } catch (error) {
+      state.monthlyAuditNotices = { ...state.monthlyAuditNotices, [auditKind]: prior };
+      console.warn(JSON.stringify({ service: SERVICE_NAME, event: "monthly-audit-notice-state-failed", auditKind, month, errorName: error?.name }));
+      continue;
+    }
+    let delivery;
+    try {
+      delivery = await sendEvent({
+        event_id: eventId, severity: "critical", event_type: "monthly_audit_recovery_unverified",
+        title: `Monthly ${auditKind} audit still unverified`,
+        summary: "No verified Council and RAMS completion after the scheduled recovery slots. Check AIMS and RAMS before any manual recovery.",
+        details: { auditKind, month, lastSlot },
+      });
+    } catch {
+      delivery = { ok: false };
+    }
+    state.monthlyAuditNotices = {
+      ...state.monthlyAuditNotices,
+      [auditKind]: { ...marker, outcome: delivery?.ok === true ? "delivered" : "delivery_failed",
+        providerStatus: Number.isInteger(delivery?.status) ? delivery.status : null },
+    };
+    try {
+      await saveState();
+    } catch (error) {
+      console.warn(JSON.stringify({ service: SERVICE_NAME, event: "monthly-audit-notice-receipt-save-failed", auditKind, month, errorName: error?.name }));
+    }
+  }
+}
+
 export async function runDueJobs({ at = new Date(), trigger = "scheduled-tick" } = {}) {
   await loadState();
   const previousTick = Date.parse(state.lastTickAt || "");
@@ -1716,6 +1789,7 @@ export async function runDueJobs({ at = new Date(), trigger = "scheduled-tick" }
     };
   }
 
+  await reconcileMonthlyAuditNotices(at);
   await reconcileDueJobServiceReadiness(at);
 
   const due = dueJobsAt(at, state)
@@ -2017,6 +2091,7 @@ export async function getStatus() {
       lastTickAt: state.lastTickAt,
       lastRunKeys: state.lastRunKeys,
       completedMonthlyAudits: state.completedMonthlyAudits,
+      monthlyAuditNotices: state.monthlyAuditNotices,
       intervalLastRunAt: state.intervalLastRunAt,
       recentResults: state.recentResults,
       failureStreaks: state.failureStreaks,
