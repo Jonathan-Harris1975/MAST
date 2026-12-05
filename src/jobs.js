@@ -683,6 +683,33 @@ const monthlyAuditJobs = [
   }),
 ];
 
+const monthlyAuditPrimaries = monthlyAuditJobs.map((job, index) => ({
+  ...job,
+  monthlyAuditKind: index === 0 ? "website" : "content",
+  requestRetries: 0,
+  consumeFailureWindow: true,
+}));
+
+const monthlyAuditRecoveryOffsets = Object.freeze([1, 3, 8, 13]);
+const monthlyAuditRecoveryJobs = monthlyAuditPrimaries.map((primary) => ({
+  ...aimsPostJob({
+    id: primary.id.replace("-audit-pipeline", "-audit-recovery-pipeline"),
+    group: "audits",
+    description: `Recover the current month's ${primary.monthlyAuditKind} audit or its RAMS handoff in a bounded window.`,
+    schedule: { ...primary.schedule, offsetDays: monthlyAuditRecoveryOffsets, time: "21:30", catchUpMinutes: 120 },
+    targetPath: `${primary.targetPath}/recover`,
+    authEnv: primary.authEnv,
+    requiredServices: primary.requiredServices,
+    pretriggerOffsets: primary.pretriggerOffsets,
+    asyncStatus: primary.asyncStatus,
+    body: { requestedBy: SERVICE_NAME },
+    requestRetries: 0,
+    consumeFailureWindow: true,
+  }),
+  monthlyAuditKind: primary.monthlyAuditKind,
+  monthlyAuditRecovery: true,
+}));
+
 const kdpRoyaltyFloorJobs = ["14:35", "16:35", "17:35"].map((time) => aimsPostJob({
   id: `kdp-uk-royalty-floor-${time.replace(":", "")}`,
   group: "kdp",
@@ -1058,11 +1085,35 @@ const ramsAuditPauseJobs = [
 // AIMS and HIVE are intentionally always-on production services. AIMS hosts
 // Comms Hub continuous workers; HIVE receives operational events and governance
 // requests. Scheduled Koyeb power management therefore applies only to RAMS.
+const monthlyAuditRecoveryPowerJobs = monthlyAuditRecoveryJobs.flatMap((job) => [
+  {
+    ...koyebPowerJob({
+      id: `rams-power-resume-${job.id}`,
+      group: "power-rams",
+      description: `Wake RAMS for a still-unsettled ${job.monthlyAuditKind} audit recovery window.`,
+      schedule: { ...job.schedule, time: "21:00", catchUpMinutes: 150 },
+      serviceIdEnv: "KOYEB_SERVICE_ID_RAMS",
+      action: "resume",
+    }),
+    monthlyAuditKind: job.monthlyAuditKind,
+    monthlyAuditRecoveryWake: true,
+  },
+  posttriggerPauseJob({
+    id: `rams-power-pause-after-${job.id}`,
+    group: "power-rams",
+    description: `Pause RAMS after the ${job.monthlyAuditKind} recovery actually finishes and RAMS is idle.`,
+    sourceJobId: job.id,
+    serviceIdEnv: "KOYEB_SERVICE_ID_RAMS",
+    delayMinutes: 60,
+  }),
+]);
+
 const koyebPowerJobs = koyebPowerManagementEnabled()
   ? [
     ramsPowerResumeWebsiteAudit,
     ramsPowerResumeAimsAudit,
     ...ramsAuditPauseJobs,
+    ...monthlyAuditRecoveryPowerJobs,
   ]
   : [];
 
@@ -1460,7 +1511,8 @@ export const baseJobs = [
   ...zernioNewsletterPromoJobs,
   ...zernioWeeklyEditorialJobs,
   zernioWeeklyQuiz,
-  ...monthlyAuditJobs,
+  ...monthlyAuditPrimaries,
+  ...monthlyAuditRecoveryJobs,
   ...kdpWeeklyJobs,
   ...kdpRoyaltyFloorJobs,
   ...kdpPrintPricingJobs,
