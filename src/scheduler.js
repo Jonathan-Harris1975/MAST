@@ -49,6 +49,7 @@ const DEFAULT_STATE = {
   startedAt: null,
   lastTickAt: null,
   lastRunKeys: {},
+  completedMonthlyAudits: {},
   intervalLastRunAt: {},
   recentResults: [],
   failureStreaks: {},
@@ -320,6 +321,29 @@ function nthWeekdayOccurrence(dayOfMonth) {
   return Math.ceil(Number(dayOfMonth) / 7);
 }
 
+function matchesMonthlyWeekday(dateString, schedule) {
+  const weekday = String(schedule.weekday || "").toLowerCase();
+  const occurrence = Number(schedule.occurrence);
+  const offsets = Array.isArray(schedule.offsetDays) ? schedule.offsetDays : [0];
+  return offsets.some((days) => {
+    const anchor = addCalendarDays(dateString, -days);
+    if (!anchor || anchor.slice(0, 7) !== dateString.slice(0, 7)) return false;
+    const date = parseCalendarDate(anchor);
+    return WEEKDAY_NAMES[date.getUTCDay()] === weekday
+      && nthWeekdayOccurrence(date.getUTCDate()) === occurrence;
+  });
+}
+
+function localAuditMonth(job, at) {
+  return localParts(at, job.schedule?.timezone || LOCAL_TIME_ZONE).date.slice(0, 7);
+}
+
+function monthlyRecoverySettled(job, at, currentState) {
+  const actualJob = job.managedPretrigger ? sourceJobForPretrigger(job) : job;
+  if (!actualJob || (!actualJob.monthlyAuditRecovery && !actualJob.monthlyAuditRecoveryWake)) return false;
+  return currentState.completedMonthlyAudits?.[actualJob.monthlyAuditKind]?.month === localAuditMonth(actualJob, at);
+}
+
 export function isTimedJobDue(job, at = new Date(), currentState = state) {
   const schedule = job.schedule || {};
   if (!schedule || schedule.type === "interval" || schedule.type === "manual") return false;
@@ -355,9 +379,7 @@ export function isTimedJobDue(job, at = new Date(), currentState = state) {
   }
 
   if (schedule.type === "nth-weekday-monthly") {
-    return parts.weekday === String(schedule.weekday || "").toLowerCase()
-      && nthWeekdayOccurrence(parts.dayOfMonth) === Number(schedule.occurrence)
-      && timeIsDue(parts, schedule);
+    return matchesMonthlyWeekday(parts.date, schedule) && timeIsDue(parts, schedule);
   }
 
   return false;
@@ -423,6 +445,7 @@ export function failedWindowRetryEligible(job, runKey, at = new Date(), currentS
 }
 
 export function jobScheduleDue(job, at = new Date(), currentState = state) {
+  if (monthlyRecoverySettled(job, at, currentState)) return false;
   if (job.schedule?.type === "interval") {
     return isIntervalJobDue(job, at, currentState);
   }
@@ -454,6 +477,7 @@ export function buildPayload(job, at = new Date()) {
   if (job.addLocalDateAsWeekStartDate) {
     body.weekStartDate = localParts(at, job.schedule?.timezone || LOCAL_TIME_ZONE).date;
   }
+  if (job.monthlyAuditRecovery) body.auditMonth = localAuditMonth(job, at);
   if (job.localDateField) {
     body[job.localDateField] = localParts(at, job.schedule?.timezone || LOCAL_TIME_ZONE).date;
   }
@@ -491,6 +515,7 @@ function hydrateState(existing) {
     ...DEFAULT_STATE,
     ...existing,
     lastRunKeys: existing?.lastRunKeys || {},
+    completedMonthlyAudits: existing?.completedMonthlyAudits || {},
     intervalLastRunAt: existing?.intervalLastRunAt || {},
     recentResults: Array.isArray(existing?.recentResults) ? existing.recentResults : [],
     failureStreaks: existing?.failureStreaks || {},
@@ -970,6 +995,7 @@ export function resultSummary(result) {
     asyncId: result.asyncJob?.asyncId || result.asyncFailure?.asyncId || null,
     asyncPolicyFailures: result.asyncFailure?.responsePolicy?.failures || [],
     ...(result.group === "kdp" ? { kdpOutcome: kdpTerminalOutcome(result) } : {}),
+    ...(result.asyncJob?.auditOutcome ? { auditOutcome: result.asyncJob.auditOutcome } : {}),
   };
 }
 
@@ -1125,6 +1151,29 @@ function valueAtPath(value, path = "") {
   return String(path || "").split(".").filter(Boolean).reduce((current, key) => current?.[key], value);
 }
 
+// Audit success means a complete Council report set AND terminal RAMS execution,
+// not a successful publication, fallback, or a dispatch acknowledgement.
+export function monthlyAuditOutcome(kind, current) {
+  const result = kind === "website" ? current : current?.result;
+  const website = kind === "website";
+  const nonempty = (value) => typeof value === "string" && value.trim().length > 0;
+  const reports = website
+    ? [result?.finalReportPdfUrl, result?.finalReportHtmlUrl, result?.finalReportJsonUrl]
+    : [result?.reportUrl, result?.reportHtmlUrl, result?.reportJsonUrl];
+  const runId = result?.ramsDispatch?.runId;
+  const ramsRunId = typeof runId === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(runId) ? runId : null;
+  return {
+    reportSetComplete: reports.every(nonempty),
+    synthesisComplete: /^complete$/i.test(result?.synthesisState ?? ""),
+    sourceEvidenceComplete: website ? result?.sourceStageHealth?.ok === true : result?.sourceRefresh?.freshnessLocked === true,
+    ramsComplete: result?.ramsDispatch?.status === "completed" && Boolean(ramsRunId)
+      && result.ramsDispatch.completion?.status === "completed"
+      && result.ramsDispatch.completion.runId === ramsRunId
+      && result.ramsDispatch.completion.pipeline === kind,
+    ramsRunId,
+  };
+}
+
 async function waitForConfiguredAsyncStatus(job, responseText) {
   const config = job.asyncStatus;
   if (!config) return null;
@@ -1160,7 +1209,18 @@ async function waitForConfiguredAsyncStatus(job, responseText) {
     if (!currentStatus) throw new Error(`${job.id} async status response omitted ${config.statusField || "status"}`);
     const current = statusPayload?.job || statusPayload;
     if (successStatuses.has(currentStatus) || failureStatuses.has(currentStatus)) {
-      const terminalResponsePolicy = evaluateResponsePolicy(config.terminalResponsePolicy, text);
+      let terminalResponsePolicy = evaluateResponsePolicy(config.terminalResponsePolicy, text);
+      if (job.monthlyAuditKind) {
+        const auditOutcome = monthlyAuditOutcome(job.monthlyAuditKind, current);
+        const incomplete = Object.entries(auditOutcome)
+          .filter(([key, value]) => key !== "ramsRunId" && value !== true)
+          .map(([key]) => ({ message: `Missing verified monthly audit evidence: ${key}` }));
+        if (incomplete.length) {
+          terminalResponsePolicy = { ok: false, checked: true, failures: [...(terminalResponsePolicy.failures || []), ...incomplete] };
+        }
+        // Persist and log an allowlisted receipt, never raw report references.
+        return { status: currentStatus, asyncId, statusUrl, auditOutcome, terminalResponsePolicy };
+      }
       return { ...current, status: currentStatus, asyncId, statusUrl, terminalResponsePolicy };
     }
     if (!pendingStatuses.has(currentStatus)) throw new Error(`Unexpected ${job.id} async status: ${currentStatus}`);
@@ -1286,8 +1346,18 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
 
   const startedAt = new Date();
   const runKey = buildRunKey(job, at);
+  const recoveryNotDue = (job.monthlyAuditRecovery || job.monthlyAuditRecoveryWake)
+    && !isTimedJobDue(job, at);
+  if (recoveryNotDue || monthlyRecoverySettled(job, at, state)) {
+    return {
+      job: job.id, group: job.group, ok: true, skipped: true,
+      reason: recoveryNotDue ? "outside-audit-recovery-window" : "monthly-audit-already-complete",
+      runKey, trigger, startedAt: startedAt.toISOString(),
+      finishedAt: new Date().toISOString(), durationMs: 0, targetPath: job.targetPath,
+    };
+  }
 
-  if (!force && job.schedule?.type !== "interval" && state.lastRunKeys?.[job.id] === runKey
+  if ((!force || job.monthlyAuditRecovery) && job.schedule?.type !== "interval" && state.lastRunKeys?.[job.id] === runKey
       && !await canRecoverSettledOperation(job, runKey)) {
     return {
       job: job.id,
@@ -1426,6 +1496,13 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
   console.log(JSON.stringify({ ...logBase, event: "job-started", payload: payload || null }));
 
   try {
+    // Record intent before an expensive audit admission. A crash at the
+    // request boundary may miss this slot but cannot replay it; later slots
+    // reconcile the same month through AIMS's durable canonical session.
+    if (job.monthlyAuditKind && job.asyncStatus) {
+      state.lastRunKeys[job.id] = runKey;
+      await saveState();
+    }
     // Never blindly resend a POST whose transport response is uncertain:
     // provider writes may already have happened. GET probes remain retryable,
     // and bounded scheduled rechecks use the original deterministic run key.
@@ -1464,7 +1541,7 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
       status: response.status,
       statusText: response.statusText,
       retryNotBefore: retryNotBefore(response, finishedAt.getTime()),
-      responsePreview: responseText.slice(0, 700),
+      responsePreview: job.monthlyAuditKind ? null : responseText.slice(0, 700),
       operationJob,
       operationFailure: operationJob && !operationOk ? {
         status: operationJob.status,
@@ -1487,6 +1564,18 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
       finishedAt: finishedAt.toISOString(),
       durationMs: finishedAt.getTime() - startedAt.getTime(),
     };
+
+    if (jobOk && job.monthlyAuditKind && asyncJob?.auditOutcome) {
+      const month = localAuditMonth(job, at);
+      const existing = state.completedMonthlyAudits[job.monthlyAuditKind];
+      if (!existing?.month || existing.month <= month) {
+        state.completedMonthlyAudits = {
+          ...state.completedMonthlyAudits,
+          [job.monthlyAuditKind]: { month, sessionId: asyncJob.asyncId,
+            ramsRunId: asyncJob.auditOutcome.ramsRunId, completedAt: finishedAt.toISOString() },
+        };
+      }
+    }
 
     const terminalOperationFailure = response.ok && !operationOk &&
       operationJob?.terminal === true && operationJob?.retryable === false;
@@ -1813,8 +1902,7 @@ function calendarDateMatchesSchedule(dateString, schedule) {
   if (schedule.type === "weekly") return Array.isArray(schedule.days) && schedule.days.includes(weekday);
   if (schedule.type === "monthly") return dayOfMonth === Number(schedule.dayOfMonth);
   if (schedule.type === "nth-weekday-monthly") {
-    return weekday === String(schedule.weekday || "").toLowerCase()
-      && nthWeekdayOccurrence(dayOfMonth) === Number(schedule.occurrence);
+    return matchesMonthlyWeekday(dateString, schedule);
   }
   return false;
 }
@@ -1928,6 +2016,7 @@ export async function getStatus() {
       startedAt: state.startedAt,
       lastTickAt: state.lastTickAt,
       lastRunKeys: state.lastRunKeys,
+      completedMonthlyAudits: state.completedMonthlyAudits,
       intervalLastRunAt: state.intervalLastRunAt,
       recentResults: state.recentResults,
       failureStreaks: state.failureStreaks,

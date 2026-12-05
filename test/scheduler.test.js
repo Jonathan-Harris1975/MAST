@@ -747,8 +747,14 @@ test("HIVE and RAMS governance controls remain present", () => {
 test("no temporary or one-off audit fires remain in the production schedule", () => {
   const oneOffAudits = baseJobs.filter((job) => job.group === "audits" && job.schedule.type === "once");
   assert.deepEqual(oneOffAudits, []);
-  assert.equal(baseJobs.some((job) => /recovery|2026-08-03/.test(job.id)), false);
-  assert.equal(pretriggerJobs.some((job) => /recovery|2026-08-03/.test(job.sourceJobId || job.id)), false);
+  const governedRecoveries = ["aims-audit-recovery-pipeline", "website-audit-recovery-pipeline"];
+  const allowedRecoveryJobs = governedRecoveries.flatMap((id) => [
+    id, `rams-power-resume-${id}`, `rams-power-pause-after-${id}`,
+  ]);
+  assert.deepEqual(baseJobs.filter((job) => /recovery|2026-08-03/.test(job.id)).map((job) => job.id).sort(),
+    allowedRecoveryJobs.sort());
+  assert.deepEqual([...new Set(pretriggerJobs.filter((job) =>
+    /recovery|2026-08-03/.test(job.sourceJobId || job.id)).map((job) => job.sourceJobId))].sort(), governedRecoveries);
 });
 
 test("monthly HIVE repository refresh is independent of audit success and awaits Intelligence", () => {

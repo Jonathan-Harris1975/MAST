@@ -71,6 +71,16 @@ export function validateJobRegistry(jobs = []) {
       }
     }
 
+    if (schedule.offsetDays !== undefined) {
+      const offsets = schedule.offsetDays;
+      if (schedule.type !== "nth-weekday-monthly" || !Array.isArray(offsets) || !offsets.length
+          || offsets.length > 14 || new Set(offsets).size !== offsets.length
+          || offsets.some((day) => !Number.isInteger(day) || day < 1 || day > 27)) {
+        errors.push({ job: id, field: "schedule.offsetDays",
+          message: "Monthly weekday offsets must contain unique integer days from 1 to 27." });
+      }
+    }
+
     if (schedule.type === "once" && !/^\d{4}-\d{2}-\d{2}$/.test(String(schedule.date || ""))) {
       errors.push({ job: id, field: "schedule.date", message: "Once schedules require a YYYY-MM-DD date." });
     }
