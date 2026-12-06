@@ -36,7 +36,7 @@ Weekday recovery starts are **06:30 / 08:25** for the existing AM operation, **0
 
 **Every day**, including weekends: KDP also has 13:05, 14:05, 15:20 and 20:05 verification. The 12:05 slot is now Friday–Sunday only. This avoids signing in at the start of Tuesday–Thursday's 12:00 research work while preserving in-window 13:05/14:05 recovery.
 
-**Monthly exceptions:** first-day Communications Hub housekeeping starts at 04:00; first-Monday mailbox deletion starts at 06:00; Monday quarantine tidy starts at 08:00. The shared `aims-comms` execution lane prevents concurrent maintenance requests when the first day is a Monday or a job runs unusually long. HIVE monthly Council/governance starts on day 1 at 07:00, and the optimisation statistics snapshot now runs **15 minutes after verified terminal completion** instead of blindly at 07:16. First/second Friday RAMS wake and audit pairs move to 19:00 and 19:30 London time after the podcast slot. All other weekdays retain the same portfolio of independent tasks.
+**Maintenance windows:** first-day Communications Hub housekeeping starts at 04:00; weekly Monday quarantine tidy starts at 08:00 and one.com Trash/Junk cleanup at 12:00. The shared `aims-comms` execution lane prevents concurrent maintenance requests when the first day is a Monday or a job runs unusually long. HIVE monthly Council/governance starts on day 1 at 07:00, and the optimisation statistics snapshot now runs **15 minutes after verified terminal completion** instead of blindly at 07:16. First/second Friday RAMS wake and audit pairs move to 19:00 and 19:30 London time after the podcast slot. All other weekdays retain the same portfolio of independent tasks.
 
 ## Run-time non-overlap (not just cosmetic clock spacing)
 
