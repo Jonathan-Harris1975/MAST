@@ -37,8 +37,6 @@ const HIVE_WEEKLY_CATCH_UP_MINUTES = Math.max(0, Number(process.env.MAST_HIVE_WE
 const HIVE_MONTHLY_CATCH_UP_MINUTES = Math.max(0, Number(process.env.MAST_HIVE_MONTHLY_CATCH_UP_MINUTES || 1020));
 const CLOUDFLARE_PURGE_TIME = String(process.env.MAST_CLOUDFLARE_PURGE_TIME || "02:00");
 const CLOUDFLARE_PURGE_CATCH_UP_MINUTES = Math.max(0, Number(process.env.MAST_CLOUDFLARE_PURGE_CATCH_UP_MINUTES || 120));
-const EMAIL_CLEANUP_TIME = String(process.env.MAST_EMAIL_CLEANUP_TIME || "06:00");
-const EMAIL_CLEANUP_CATCH_UP_MINUTES = Math.max(0, Number(process.env.MAST_EMAIL_CLEANUP_CATCH_UP_MINUTES || 180));
 const COMMS_HOUSEKEEPING_TIME = String(process.env.MAST_COMMS_HOUSEKEEPING_TIME || "04:00");
 const COMMS_HOUSEKEEPING_CATCH_UP_MINUTES = Math.max(0, Number(process.env.MAST_COMMS_HOUSEKEEPING_CATCH_UP_MINUTES || 1200));
 const COMMS_QUARANTINE_REVIEW_TIME = String(process.env.MAST_COMMS_QUARANTINE_REVIEW_TIME || "08:00");
@@ -298,14 +296,14 @@ const storageHousekeepingWeekly = aimsPostJob({
 const oneComMailboxCleanup = aimsPostJob({
   id: "onecom-mailbox-cleanup",
   group: "email-maintenance",
-  description: "Permanently empty the one.com Trash and Junk/Spam folders for Info, Admin and Newsletter on the first Monday of each month at 06:00 Europe/London.",
+  description: "Permanently empty the one.com Trash and Junk/Spam folders for Info, Admin and Newsletter every Monday at 12:00 Europe/London.",
   schedule: {
-    type: "nth-weekday-monthly",
-    weekday: "monday",
-    occurrence: 1,
-    time: EMAIL_CLEANUP_TIME,
+    type: "weekly",
+    days: ["monday"],
+    // Do not inherit the retired monthly time or catch-up overrides.
+    time: "12:00",
     timezone: LOCAL_TIME_ZONE,
-    catchUpMinutes: EMAIL_CLEANUP_CATCH_UP_MINUTES,
+    catchUpMinutes: 180,
   },
   pretriggerOffsets: { health: 174, preflight: 114, warmup: 24 },
   targetPath: "/comms-hub/email/maintenance/cleanup",
@@ -314,12 +312,12 @@ const oneComMailboxCleanup = aimsPostJob({
   body: { confirmation: "permanently-delete-trash-and-spam" },
   requestRetries: 0,
   // Mailbox deletion is UID-based and retry-safe: an already-expunged folder is empty.
-  // Do not mark a failed monthly run as completed. MAST must recover within the
+  // Do not mark a failed weekly run as completed. MAST must recover within the
   // existing catch-up window after temporary AIMS, network or IMAP failures.
   consumeFailureWindow: false,
   responsePolicy: {
     checks: [
-      { type: "equals", path: "ok", value: true, message: "One or more one.com mailboxes failed monthly cleanup." },
+      { type: "equals", path: "ok", value: true, message: "One or more one.com mailboxes failed weekly cleanup." },
       { type: "equals", path: "permanent", value: true, message: "The one.com cleanup response did not confirm permanent deletion." },
       { type: "fieldsEqual", leftPath: "accountsSucceeded", rightPath: "accountsTotal", message: "Not every one.com mailbox completed cleanup." },
       {
@@ -337,7 +335,7 @@ const oneComMailboxCleanup = aimsPostJob({
 const commsHubMonthlyHousekeeping = aimsPostJob({
   id: "comms-hub-monthly-housekeeping",
   group: "comms-maintenance",
-  description: "Run the complete AIMS Communications Hub housekeeping cycle after monthly one.com mailbox cleanup.",
+  description: "Run the complete monthly AIMS Communications Hub housekeeping cycle.",
   schedule: {
     type: "monthly",
     dayOfMonth: 1,
@@ -1534,7 +1532,7 @@ export const baseJobs = [
     || Boolean(job.asyncStatus),
   // One heavyweight AIMS pipeline at a time, regardless of its MAST job ID.
   // Distinct HIVE monitoring remains available; comms housekeeping has an
-  // independent lane so it cannot compete with monthly mailbox deletion.
+  // independent lane so it shares a lane with weekly mailbox cleanup.
   executionLane: ["operations", "operations-backstop", "blotato-recovery",
     "zernio-newsletter", "zernio-editorial", "audits", "kdp", "outreach", "book-feature-outreach"].includes(job.group)
     ? "aims-heavy" : ["email-maintenance", "comms-maintenance"].includes(job.group)

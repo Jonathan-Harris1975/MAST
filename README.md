@@ -56,11 +56,11 @@ AIMS generates the weekend social and video assets during Friday's operation; MA
 
 ### Daily cache maintenance
 
-MAST purges the configured Cloudflare cache every day at **02:00 Europe/London**. This leaves the **03:00 Europe/London** first-of-month mailbox cleanup its own scheduled slot before the **04:00** Comms Hub housekeeping cycle.
+MAST purges the configured Cloudflare cache every day at **02:00 Europe/London**.
 
 ### one.com mailbox maintenance
 
-On the **first day of each month at 03:00 Europe/London**, MAST calls AIMS to permanently empty the server-advertised Trash and Junk/Spam folders for `info@`, `admin@` and `newsletter@jonathan-harris.online`. `MAST_EMAIL_CLEANUP_TIME` changes the time, and `MAST_EMAIL_CLEANUP_CATCH_UP_MINUTES` controls same-day recovery after downtime. The job is non-retried at the HTTP layer, consumes a failed monthly window, and accepts success only when AIMS reports all three governed accounts complete.
+Every **Monday at 12:00 Europe/London**, MAST calls AIMS to permanently empty the server-advertised Trash and Junk/Spam folders for `info@`, `admin@` and `newsletter@jonathan-harris.online`. The job does not retry at the HTTP layer; the scheduler can retry failures within the three-hour catch-up window. It accepts success only when AIMS reports all three governed accounts complete. The retired monthly scheduling overrides are ignored.
 
 At **04:00 Europe/London on day 1**, MAST starts the complete Comms Hub housekeeping cycle. Its strict response policy requires retention health, database janitor, quarantine review, private-storage reconciliation, telemetry/audit archive, backup restore/rotation and Info-mail archive stages to be present and successful. `MAST_COMMS_HOUSEKEEPING_TIME` and `MAST_COMMS_HOUSEKEEPING_CATCH_UP_MINUTES` control this window. The exact confirmation body and the AIMS D1 window ledger prevent an accidental duplicate mutating run.
 

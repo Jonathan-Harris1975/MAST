@@ -324,34 +324,35 @@ test("Cloudflare cache is purged Monday to Friday at 02:00 Europe/London", () =>
   assert.equal(isTimedJobDue(job, new Date("2026-09-24T00:59:00.000Z")), false);
 });
 
-test("one.com cleanup permanently covers Info, Admin and Newsletter on the first Monday at 06:00 UK time", () => {
+test("one.com cleanup permanently covers Info, Admin and Newsletter every Monday at noon UK time", () => {
   const job = baseJobs.find((item) => item.id === "onecom-mailbox-cleanup");
   assert.ok(job);
   assert.deepEqual(job.schedule, {
-    type: "nth-weekday-monthly",
-    weekday: "monday",
-    occurrence: 1,
-    time: process.env.MAST_EMAIL_CLEANUP_TIME || "06:00",
+    type: "weekly",
+    days: ["monday"],
+    time: "12:00",
     timezone: "Europe/London",
-    catchUpMinutes: Number(process.env.MAST_EMAIL_CLEANUP_CATCH_UP_MINUTES || 180),
+    catchUpMinutes: 180,
   });
   assert.equal(job.targetPath, "/comms-hub/email/maintenance/cleanup");
   assert.equal(job.authEnv, "AIMS_API_KEY");
   assert.deepEqual(job.requiredServices, ["aims"]);
   assert.deepEqual(job.body, { confirmation: "permanently-delete-trash-and-spam" });
   assert.equal(job.requestRetries, 0);
-  assert.equal(job.consumeFailureWindow, false, "failed cleanup must remain eligible for recovery within the monthly window");
+  assert.equal(job.consumeFailureWindow, false, "failed cleanup must remain eligible for recovery within the weekly window");
   const accountSet = job.responsePolicy.checks.find((check) => check.type === "arrayKeySetEquals");
   assert.deepEqual(accountSet.values, ["info", "admin", "newsletter"]);
 
-  // First Monday in August 2026 is the 3rd; BST is UTC+1.
-  assert.equal(isTimedJobDue(job, new Date("2026-08-03T05:00:00.000Z")), true);
-  assert.equal(isTimedJobDue(job, new Date("2026-08-03T07:59:00.000Z")), true);
-  assert.equal(isTimedJobDue(job, new Date("2026-08-03T08:00:00.000Z")), false);
-  assert.equal(isTimedJobDue(job, new Date("2026-08-01T05:00:00.000Z")), false);
-  assert.equal(isTimedJobDue(job, new Date("2026-08-10T05:00:00.000Z")), false);
-  // First Monday in November 2026 is the 2nd; GMT is UTC+0.
-  assert.equal(isTimedJobDue(job, new Date("2026-11-02T06:00:00.000Z")), true);
+  // British Summer Time: local noon is 11:00 UTC on consecutive Mondays.
+  assert.equal(isTimedJobDue(job, new Date("2026-08-03T10:59:00.000Z")), false);
+  assert.equal(isTimedJobDue(job, new Date("2026-08-03T11:00:00.000Z")), true);
+  assert.equal(isTimedJobDue(job, new Date("2026-08-10T11:00:00.000Z")), true);
+  assert.equal(isTimedJobDue(job, new Date("2026-08-03T13:59:00.000Z")), true);
+  assert.equal(isTimedJobDue(job, new Date("2026-08-03T14:00:00.000Z")), false);
+  assert.equal(isTimedJobDue(job, new Date("2026-08-04T11:00:00.000Z")), false);
+  // Winter noon is 12:00 UTC; the retired 06:00 slot must not run.
+  assert.equal(isTimedJobDue(job, new Date("2026-12-07T06:00:00.000Z")), false);
+  assert.equal(isTimedJobDue(job, new Date("2026-12-07T12:00:00.000Z")), true);
 });
 
 test("failed one.com mailbox cleanup is retried within the same schedule window", async () => {
@@ -380,10 +381,9 @@ test("failed one.com mailbox cleanup is retried within the same schedule window"
       description: "Permanently empty the one.com Trash and Junk/Spam folders.",
       method: "POST",
       schedule: {
-        type: "nth-weekday-monthly",
-        weekday: "monday",
-        occurrence: 1,
-        time: "06:00",
+        type: "weekly",
+        days: ["monday"],
+        time: "12:00",
         timezone: "Europe/London",
         catchUpMinutes: 180,
       },
@@ -397,7 +397,7 @@ test("failed one.com mailbox cleanup is retried within the same schedule window"
       consumeFailureWindow: false,
     };
 
-    const at = new Date("2026-11-02T06:00:00.000Z");
+    const at = new Date("2026-11-02T12:00:00.000Z");
 
     const first = await runJob(cleanup, { at, trigger: "test" });
     assert.equal(first.ok, false);
@@ -416,7 +416,7 @@ test("failed one.com mailbox cleanup is retried within the same schedule window"
   }
 });
 
-test("Comms Hub full housekeeping follows mailbox cleanup on day one with a strict response contract", () => {
+test("Comms Hub full housekeeping stays on day one with a strict response contract", () => {
   const job = baseJobs.find((item) => item.id === "comms-hub-monthly-housekeeping");
   assert.ok(job);
   assert.deepEqual(job.schedule, {
