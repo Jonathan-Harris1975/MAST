@@ -16,7 +16,7 @@ test('weekend newsletter jobs only send Friday-prepared issues in the London mai
     assert.deepEqual(job.requiredServices, ['aims']);
     const [hour, minute] = job.schedule.time.split(':').map(Number);
     const minutes = hour * 60 + minute;
-    // Estate allocations: Saturday CI 00:00-16:00, Sunday councils 06:00-24:00.
+    // Preserve the existing London delivery windows; Council is now on demand.
     assert.ok(day === 'saturday' ? minutes > 16 * 60 && minutes + 30 < 18 * 60 : minutes > 5 * 60 && minutes + 30 < 6 * 60);
     // Monthly DAST starts: Sat IRS 16:17, RAMS 18:00, AIMS-UI 20:00;
     // Sun website 01:00, HIVE 02:21, HIVE-UI 04:00 (15-minute scan jobs).
