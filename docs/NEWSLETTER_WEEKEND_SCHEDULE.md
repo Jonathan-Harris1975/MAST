@@ -7,24 +7,13 @@ Friday's AIMS AM operation prepares both editions after the daily issue. Saturda
 | Saturday debate | Saturday 17:10 | 30 minutes | Saturday 17:55 |
 | Sunday reflection | Sunday 05:10 | 30 minutes | Sunday 05:55 |
 
-Times are Europe/London and follow British Summer Time automatically. Sunday is deliberately early because the council programme fills the rest of the day. No extra weekend content-generation operation or GitHub cron is added.
+Times are Europe/London and follow British Summer Time automatically. Delivery times are unchanged. There is no routine Sunday Repository Council programme, and no extra weekend content-generation operation or GitHub cron is added.
 
-## Maintenance timetable checked on 29 October 2026
+## Maintenance coordination
 
-The eight repositories' `.github/workflows/weekend-phase-launcher.yml` files allocate these CI/council windows, all in Europe/London:
+The repositories' `.github/workflows/weekend-phase-launcher.yml` files remain the source of truth for the scheduled CI and monthly DAST slots. Repository Council is on demand through the launcher's manual `council` choice. The separate monthly Website and AIMS content audits are unchanged.
 
-| Repository | CI | Council |
-| --- | --- | --- |
-| AIMS | Friday 20:00–22:30 | Sunday 18:30–21:00 |
-| MAST | Friday 22:30–Saturday 01:00 | Sunday 21:00–23:30 |
-| Website | Saturday 01:00–03:30 | Sunday 23:30–Monday 02:00 |
-| RAMS | Saturday 03:30–06:00 | Sunday 08:30–11:00 |
-| IRS | Saturday 06:00–08:30 | Sunday 06:00–08:30 |
-| HIVE-UI | Saturday 08:30–11:00 | Sunday 11:00–13:30 |
-| HIVE | Saturday 11:00–13:30 | Sunday 16:00–18:30 |
-| AIMS-UI | Saturday 13:30–16:00 | Sunday 13:30–16:00 |
-
-Saturday delivery starts 70 minutes after the last CI allocation. Sunday delivery finishes before the first council allocation at 06:00. Monthly DAST on day 1 starts at Website 01:00, HIVE 02:21, HIVE-UI 04:00, IRS 16:17, RAMS 18:00, AIMS-UI 20:00 and AIMS 22:00; the actual scan jobs have 15-minute limits. Neither delivery slot coincides with those configured starts or scan durations. The 180-minute DAST deployment-evidence wait is not a scan job.
+AIMS still checks actual GitHub maintenance activity before delivery, whether it was scheduled or launched on demand. Monthly DAST on day 1 starts at Website 01:00, HIVE 02:21, HIVE-UI 04:00, IRS 16:17, RAMS 18:00, AIMS-UI 20:00 and AIMS 22:00; the actual scan jobs have 15-minute limits. The 180-minute DAST deployment-evidence wait is not a scan job.
 
 MAST's cache purge (02:00), Monday mailbox cleanup (12:00), monthly housekeeping (04:00), Saturday quarantine review (08:00), monthly Saturday audits (09:15 or 13:30), daily HIVE checks (06:00–06:20), and monthly governance starts (07:00, with optimisation stats 15 minutes after confirmed terminal completion) also have separate scheduled slots. GitHub can delay jobs beyond their nominal allocations. Immediately before sending, AIMS checks running CI, council and security-scan workflows across all eight repositories. A busy run or unverifiable response holds delivery for a bounded retry, with a fresh clearance required before send. Busy/unknown results are cached for 10 minutes to bound GitHub API reads. This guards delayed or ad-hoc maintenance as well as the fixed timetable.
 
