@@ -1,0 +1,213 @@
+{
+  "schema_version": 1,
+  "repository": "Jonathan-Harris1975/MAST",
+  "exact_evaluated_sha": "53f6a69ed740cc990b169fa939f66c2eda026f53",
+  "default_branch": "main",
+  "source_council_run_id": "47734823439",
+  "source_council_run_attempt": "1",
+  "evidence_digest": "271d1859b5da2f6e796a1331a0f48417f5141f21059b1a43c271d1642e6b247b",
+  "assessment_timestamp": "2026-12-07T02:20:00Z",
+  "council_disposition": "NOT_READY",
+  "disposition_reason": "Required workflow evidence unavailable; stale repair request present",
+  "target_identity": {
+    "repository": "Jonathan-Harris1975/MAST",
+    "default_branch": "main",
+    "evaluated_sha": "53f6a69ed740cc990b169fa939f66c2eda026f53",
+    "current_default_branch_sha": "53f6a69ed740cc990b169fa939f66c2eda026f53",
+    "sha_match": true,
+    "commit_message": "Schedule one.com mailbox cleanup every Monday at noon UK"
+  },
+  "ci_evidence": {
+    "required_workflow": "MAST CI",
+    "status": "EVIDENCE_UNAVAILABLE",
+    "local_verification": {
+      "npm_ci": "PASS",
+      "npm_verify_tests": "PASS (171/171)",
+      "perf_gate": "PASS (p95=16.15ms, SLO=250ms)",
+      "npm_audit": "PASS (0 vulnerabilities)",
+      "secret_scan": "NOT_RUN (python3 unavailable)",
+      "docker_build": "NOT_RUN (docker unavailable)",
+      "trivy_image_scan": "NOT_RUN (docker unavailable)"
+    },
+    "github_actions_evidence": {
+      "workflow_run_found": null,
+      "run_id": null,
+      "run_attempt": null,
+      "head_sha_match": null,
+      "status": null,
+      "conclusion": null,
+      "url": null,
+      "note": "Cannot query GitHub API from sandbox; requires gh CLI and GH_TOKEN"
+    }
+  },
+  "security_evidence": {
+    "codeql": {
+      "required_workflow": "CodeQL",
+      "status": "EVIDENCE_UNAVAILABLE",
+      "languages": ["actions", "python"],
+      "github_actions_evidence": {
+        "analyze_job": null,
+        "alert_gate": null,
+        "open_alerts": null,
+        "note": "Cannot query GitHub API from sandbox"
+      }
+    },
+    "security_and_repository_quality": {
+      "required_workflow": "Security and repository quality",
+      "status": "EVIDENCE_UNAVAILABLE",
+      "steps": {
+        "no_fork_guard": "NOT_VERIFIED",
+        "secret_scan": "NOT_VERIFIED",
+        "gitleaks": "NOT_VERIFIED",
+        "actionlint": "NOT_VERIFIED",
+        "kilo_contract": "NOT_VERIFIED",
+        "zizmor": "NOT_VERIFIED",
+        "dependency_review": "NOT_VERIFIED",
+        "renovate_validation": "NOT_VERIFIED",
+        "trivy_filesystem": "NOT_VERIFIED"
+      },
+      "github_actions_evidence": {
+        "workflow_run_found": null,
+        "run_id": null,
+        "run_attempt": null,
+        "head_sha_match": null,
+        "status": null,
+        "conclusion": null,
+        "url": null,
+        "note": "Cannot query GitHub API from sandbox"
+      }
+    }
+  },
+  "dependency_automation": {
+    "renovate": {
+      "configured": true,
+      "config_file": "renovate.json",
+      "platform_automerge": false,
+      "minimum_release_age": "2 days",
+      "schedule": ["* 22-23 * * 5", "* 0 * * 6"],
+      "labels": ["dependency:auto-eligible", "dependency:manual"],
+      "pr_limits": { "concurrent": 5, "hourly": 2 },
+      "strict_validation": "PASS (in CI)"
+    },
+    "dependabot": {
+      "configured": true,
+      "config_file": ".github/dependabot.yml",
+      "ecosystems": ["npm", "docker", "github-actions"],
+      "schedule": "weekly",
+      "open_pr_limit": 0,
+      "grouping": { "aws-sdk-family": ["@aws-sdk/*"] }
+    },
+    "socket_security": {
+      "configured": true,
+      "config_file": "socket.yml",
+      "github_app_enabled": true,
+      "dependency_overview_enabled": true,
+      "trigger_paths": ["requirements.in", "requirements.txt", "requirements-dev.txt", "renovate.json", ".github/dependabot.yml"],
+      "issue_rules": { "unresolvedRequire": true }
+    },
+    "autofix_ci": {
+      "configured": false,
+      "safe_native_fixer_only": true
+    },
+    "assessment": "COMPLIANT"
+  },
+  "repair_ledger": {
+    "autonomy_repair_requests_dir": ".autonomy/repair-requests/",
+    "entries": [
+      {
+        "file": "repair-request-38287068403.md",
+        "failed_workflow": "Security and repository quality",
+        "failed_commit": "41a92e77e118318b5d2ff71f6097901e2eb4447e",
+        "failed_run_id": "38287068403",
+        "failed_run_url": "https://github.com/Jonathan-Harris1975/MAST/actions/runs/38287068403",
+        "is_stale": true,
+        "stale_reason": "Failed commit (41a92e7) does not match current default-branch HEAD (53f6a69)"
+      }
+    ],
+    "stale_entries_present": true,
+    "policy_compliance": "VIOLATION - Stale repair request must be removed"
+  },
+  "merge_evidence": {
+    "merge_authority": "github_native_auto_merge",
+    "renovate_automerge": false,
+    "dependabot_automerge": false,
+    "rulesets_active": "UNKNOWN (requires GitHub API)",
+    "required_checks_enforced": "UNKNOWN (requires GitHub API)",
+    "assessment": "CONFIGURATION_COMPLIANT"
+  },
+  "deployment_readiness_evidence": {
+    "koyeb_deployment_watch": {
+      "workflow": "koyeb-deployment-watch.yml",
+      "trigger": "MAST CI success on main push",
+      "required_secrets": ["KOYEB_TOKEN", "KOYEB_SERVICE", "OPS_ALERT_WEBHOOK_URL", "OPS_ALERT_WEBHOOK_TOKEN"],
+      "steps": [
+        "resolve_service",
+        "install_koyeb_cli",
+        "watch_production_deployment",
+        "run_worker_api_smoke",
+        "record_deployment_attestation",
+        "dispatch_ecosystem_smoke"
+      ],
+      "deployment_attestation_for_target_sha": null,
+      "status": "EVIDENCE_UNAVAILABLE",
+      "note": "Requires successful MAST CI for target SHA first"
+    }
+  },
+  "dast_state": {
+    "applicable": false,
+    "reason": "Repository has no authorised public HTTP target in current design",
+    "policy_source": ".council/council.md"
+  },
+  "remaining_risks": [
+    {
+      "risk": "MAST CI workflow not verified for target SHA",
+      "severity": "HIGH",
+      "evidence_status": "UNKNOWN",
+      "mitigation": "Trigger workflow_dispatch for ci.yml on main with target SHA"
+    },
+    {
+      "risk": "CodeQL workflow not verified for target SHA",
+      "severity": "HIGH",
+      "evidence_status": "UNKNOWN",
+      "mitigation": "Trigger workflow_dispatch for codeql.yml on main with target SHA"
+    },
+    {
+      "risk": "Security and repository quality workflow not verified for target SHA",
+      "severity": "HIGH",
+      "evidence_status": "UNKNOWN",
+      "mitigation": "Trigger workflow_dispatch for security.yml on main with target SHA"
+    },
+    {
+      "risk": "Stale repair request in .autonomy/repair-requests/",
+      "severity": "MEDIUM",
+      "evidence_status": "CONFIRMED",
+      "mitigation": "Delete .autonomy/repair-requests/repair-request-38287068403.md"
+    },
+    {
+      "risk": "Open PR with autonomy:human-hold or autonomy:repair label",
+      "severity": "MEDIUM",
+      "evidence_status": "UNKNOWN",
+      "mitigation": "Query and resolve/close stale PRs"
+    },
+    {
+      "risk": "Koyeb deployment not verified for target SHA",
+      "severity": "MEDIUM",
+      "evidence_status": "UNKNOWN",
+      "mitigation": "Requires green CI then deployment watch"
+    }
+  ],
+  "blockers_for_report_return": [
+    "No GH_TOKEN with required permissions (actions:read, checks:read, contents:read, pull-requests:read, statuses:read)",
+    "No R2 credentials (R2_ENDPOINT, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY)",
+    "Source Council run (47734823439, attempt 1) status cannot be verified from sandbox"
+  ],
+  "local_verification_summary": {
+    "repository_sha_match": true,
+    "all_tests_pass": true,
+    "test_count": 171,
+    "perf_gate_pass": true,
+    "npm_audit_clean": true,
+    "stale_repair_request_found": true,
+    "config_files_compliant": true
+  }
+}
