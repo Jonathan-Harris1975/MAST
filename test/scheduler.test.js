@@ -7,7 +7,7 @@ import path from "node:path";
 import { baseJobs, collisionSafeAuditClock, HIVE_GOVERNED_REPOSITORIES, jobs, pretriggerJobs } from "../src/jobs.js";
 import { evaluateResponsePolicy } from "../src/response-policy.js";
 import { aimsBaseUrl } from "../src/service-origins.js";
-import { buildRequestHeaders, buildRunKey, dueJobPriority, isTimedJobDue, jobScheduleDue, nextRunForJob, requiredServiceStates, requiredServicesReady, serviceHealthUrl, failedWindowRetryEligible, responseReportsFailure, retryNotBefore, fetchWithRetry, resultSummary } from "../src/scheduler.js";
+import { oneOffAuditAdmissionReason, buildRequestHeaders, buildRunKey, dueJobPriority, isTimedJobDue, jobScheduleDue, nextRunForJob, requiredServiceStates, requiredServicesReady, serviceHealthUrl, failedWindowRetryEligible, responseReportsFailure, retryNotBefore, fetchWithRetry, resultSummary } from "../src/scheduler.js";
 
 function listen(server) {
   return new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -744,9 +744,44 @@ test("HIVE and RAMS governance controls remain present", () => {
   assert.ok(baseJobs.some((job) => job.id === "aims-audit-pipeline"));
 });
 
-test("no temporary or one-off audit fires remain in the production schedule", () => {
+test("only the owner-authorised date-bound Website 170 audit is added; monthly schedules stay intact", () => {
   const oneOffAudits = baseJobs.filter((job) => job.group === "audits" && job.schedule.type === "once");
-  assert.deepEqual(oneOffAudits, []);
+  assert.deepEqual(oneOffAudits.map(job => job.id), ["website-170-acceptance-2026-12-13"]);
+  const job = oneOffAudits[0];
+  assert.deepEqual(job.schedule, { type: "once", date: "2026-12-13", time: "08:00", timezone: "Europe/London", catchUpMinutes: 60 });
+  assert.equal(job.targetPath, "/audits/website/run");
+  assert.equal(job.authEnv, "AIMS_API_KEY");
+  assert.deepEqual(job.requiredServices, ["aims", "rams"]);
+  assert.equal(job.executionLane, "aims-heavy");
+  assert.equal(job.nonBlocking, true);
+  assert.equal(job.requestRetries, 0);
+  assert.equal(job.consumeFailureWindow, true);
+  assert.equal(job.monthlyAuditKind, undefined);
+  assert.equal(job.body.sessionId, "AUD-WEBSITE-issue-170-2026-12-13");
+  const at = new Date("2026-12-13T08:00:00Z");
+  const receipt = { month: "2026-12", sessionId: "monthly-session", ramsRunId: "verified-rams-run" };
+  const incomplete = { completedMonthlyAudits: { website: receipt }, lastRunKeys: {}, recentResults: [] };
+  const complete = { ...incomplete, completedMonthlyAudits: { website: receipt, content: { ...receipt, sessionId: "content-session" } } };
+  assert.equal(oneOffAuditAdmissionReason(job, at, incomplete), "monthly-audits-not-verified-complete");
+  assert.equal(jobScheduleDue(job, at, incomplete), false);
+  assert.equal(jobScheduleDue(job, at, complete), true);
+  for (const date of ["2026-12-12T08:00:00Z", "2026-12-13T07:59:59Z", "2026-12-13T09:00:00Z", "2026-12-14T08:00:00Z", "2027-12-13T08:00:00Z"]) {
+    assert.equal(jobScheduleDue(job, new Date(date), complete), false);
+  }
+  const runKey = buildRunKey(job, at, complete);
+  assert.equal(runKey, buildRunKey(job, new Date("2026-12-13T08:45:00Z"), complete));
+  assert.equal(jobScheduleDue(job, at, { ...complete, lastRunKeys: { [job.id]: runKey } }), false);
+  const wake = baseJobs.find(candidate => candidate.oneOffAuditRole === "wake");
+  const pause = baseJobs.find(candidate => candidate.oneOffAuditRole === "pause");
+  if (wake) {
+    assert.equal(oneOffAuditAdmissionReason(wake, new Date("2026-12-13T07:30:00Z"), incomplete), "monthly-audits-not-verified-complete");
+    assert.equal(oneOffAuditAdmissionReason(wake, new Date("2026-12-13T07:30:00Z"), complete), null);
+  }
+  if (pause) {
+    const finished = { ...complete, recentResults: [{ job: job.id, ok: true, finishedAt: "2026-12-13T11:00:00Z" }] };
+    assert.equal(oneOffAuditAdmissionReason(pause, new Date("2026-12-13T12:00:00Z"), finished), null);
+    assert.equal(oneOffAuditAdmissionReason(pause, new Date("2026-12-14T04:00:00Z"), finished), "outside-one-off-audit-pause-window");
+  }
   const governedRecoveries = ["aims-audit-recovery-pipeline", "website-audit-recovery-pipeline"];
   const allowedRecoveryJobs = governedRecoveries.flatMap((id) => [
     id, `rams-power-resume-${id}`, `rams-power-pause-after-${id}`,
