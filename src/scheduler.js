@@ -1,7 +1,7 @@
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { dirname } from "node:path";
-import { jobs, LOCAL_TIME_ZONE, SERVICE_NAME, USER_AGENT, koyebServiceUrl } from "./jobs.js";
+import { jobs, LOCAL_TIME_ZONE, SERVICE_NAME, USER_AGENT, koyebServiceUrl, WEBSITE_170_ONE_OFF_ID, WEBSITE_170_ONE_OFF_DATE } from "./jobs.js";
 import { aimsUrl } from "./service-origins.js";
 import { sendOperationalEvent } from "./alerts.js";
 import { evaluateResponsePolicy } from "./response-policy.js";
@@ -471,7 +471,38 @@ export function failedWindowRetryEligible(job, runKey, at = new Date(), currentS
     Number.isFinite(providerDeadline) ? providerDeadline : 0);
 }
 
+// A one-off admission must not consume or replace either monthly audit's receipt.
+export function oneOffAuditAdmissionReason(job, at, currentState) {
+  if (!job.oneOffAuditRole) return null;
+  if (job.oneOffAuditRole === "pause") {
+    return at < new Date("2026-12-14T04:00:00Z") && isTimedJobDue(job, at, currentState)
+      ? null : "outside-one-off-audit-pause-window";
+  }
+  if (!isTimedJobDue(job, at, currentState)) return "outside-one-off-audit-window";
+  const month = WEBSITE_170_ONE_OFF_DATE.slice(0, 7);
+  if (!["website", "content"].every(kind => {
+    const receipt = currentState.completedMonthlyAudits?.[kind];
+    return receipt?.month === month && Boolean(receipt.sessionId && receipt.ramsRunId);
+  })) return "monthly-audits-not-verified-complete";
+  return null;
+}
+
+function holdRamsForOneOffAudit(at, currentState) {
+  if (at < new Date("2026-12-13T07:30:00Z") || at >= new Date("2026-12-14T04:00:00Z")) return false;
+  const active = activeExecutionLanes.get("aims-heavy") === WEBSITE_170_ONE_OFF_ID
+    || pendingExecutionLanes.get("aims-heavy") === WEBSITE_170_ONE_OFF_ID;
+  if (active) return true;
+  const audit = jobs.find(candidate => candidate.id === WEBSITE_170_ONE_OFF_ID);
+  const wake = jobs.find(candidate => candidate.oneOffAuditRole === "wake");
+  if ((wake && !oneOffAuditAdmissionReason(wake, at, currentState))
+      || (audit && !oneOffAuditAdmissionReason(audit, at, currentState))) return true;
+  const admitted = currentState.lastRunKeys?.[WEBSITE_170_ONE_OFF_ID];
+  return Boolean(admitted && !currentState.recentResults?.some(result =>
+    result.job === WEBSITE_170_ONE_OFF_ID && result.runKey === admitted && result.ok === true));
+}
+
 export function jobScheduleDue(job, at = new Date(), currentState = state) {
+  if (oneOffAuditAdmissionReason(job, at, currentState)) return false;
   if (monthlyRecoverySettled(job, at, currentState)) return false;
   if (job.schedule?.type === "interval") {
     return isIntervalJobDue(job, at, currentState);
@@ -1215,6 +1246,7 @@ async function waitForConfiguredAsyncStatus(job, responseText) {
 
   const asyncId = valueAtPath(payload, config.responseIdField || "sessionId");
   if (!asyncId) throw new Error(`${job.id} async response omitted ${config.responseIdField || "sessionId"}`);
+  if (job.oneOffAuditKind && asyncId !== job.body?.sessionId) throw new Error(`${job.id} returned an unexpected audit session`);
 
   const statusPath = String(config.statusPath || "").replace("{id}", encodeURIComponent(String(asyncId)));
   if (!statusPath) throw new Error(`${job.id} async status path is not configured`);
@@ -1238,8 +1270,8 @@ async function waitForConfiguredAsyncStatus(job, responseText) {
     const current = statusPayload?.job || statusPayload;
     if (successStatuses.has(currentStatus) || failureStatuses.has(currentStatus)) {
       let terminalResponsePolicy = evaluateResponsePolicy(config.terminalResponsePolicy, text);
-      if (job.monthlyAuditKind) {
-        const auditOutcome = monthlyAuditOutcome(job.monthlyAuditKind, current);
+      if (job.monthlyAuditKind || job.oneOffAuditKind) {
+        const auditOutcome = monthlyAuditOutcome(job.monthlyAuditKind || job.oneOffAuditKind, current);
         const incomplete = Object.entries(auditOutcome)
           .filter(([key, value]) => key !== "ramsRunId" && value !== true)
           .map(([key]) => ({ message: `Missing verified monthly audit evidence: ${key}` }));
@@ -1374,6 +1406,9 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
 
   const startedAt = new Date();
   const runKey = buildRunKey(job, at);
+  const oneOffBlock = oneOffAuditAdmissionReason(job, at, state);
+  if (oneOffBlock) return { job: job.id, group: job.group, ok: false, skipped: true, reason: oneOffBlock, runKey, trigger,
+    startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), durationMs: 0, targetPath: job.targetPath };
   const recoveryNotDue = (job.monthlyAuditRecovery || job.monthlyAuditRecoveryWake)
     && !isTimedJobDue(job, at);
   if (recoveryNotDue || monthlyRecoverySettled(job, at, state)) {
@@ -1385,7 +1420,7 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
     };
   }
 
-  if ((!force || job.monthlyAuditRecovery) && job.schedule?.type !== "interval" && state.lastRunKeys?.[job.id] === runKey
+  if ((!force || job.monthlyAuditRecovery || job.oneOffAuditRole) && job.schedule?.type !== "interval" && state.lastRunKeys?.[job.id] === runKey
       && !await canRecoverSettledOperation(job, runKey)) {
     return {
       job: job.id,
@@ -1467,6 +1502,10 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
   // A service mid-request should never be paused out from under it: skip this run and
   // let the next scheduled pause (or an operator) retry once it is no longer busy.
   if (job.lifecycle?.action === "pause" && job.lifecycle.service === "rams") {
+    if (job.oneOffAuditRole !== "pause" && holdRamsForOneOffAudit(at, state)) {
+      return { job: job.id, group: job.group, ok: true, skipped: true, reason: "one-off-website-audit-reserved",
+        runKey, trigger, startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), durationMs: 0 };
+    }
     const gate = await ramsPauseReadiness();
     if (!gate.safe) return { job: job.id, group: job.group, ok: true, skipped: true,
       reason: gate.reason, runKey, trigger, startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), durationMs: 0 };
@@ -1527,7 +1566,12 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
     // Record intent before an expensive audit admission. A crash at the
     // request boundary may miss this slot but cannot replay it; later slots
     // reconcile the same month through AIMS's durable canonical session.
-    if (job.monthlyAuditKind && job.asyncStatus) {
+    if (job.oneOffAuditKind) {
+      const gate = await ramsPauseReadiness();
+      if (!gate.safe) return { job: job.id, group: job.group, ok: null, skipped: true, pending: true,
+        reason: gate.reason, runKey, trigger, startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), durationMs: 0 };
+    }
+    if ((job.monthlyAuditKind || job.oneOffAuditKind) && job.asyncStatus) {
       state.lastRunKeys[job.id] = runKey;
       await saveState();
     }
@@ -1569,7 +1613,7 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
       status: response.status,
       statusText: response.statusText,
       retryNotBefore: retryNotBefore(response, finishedAt.getTime()),
-      responsePreview: job.monthlyAuditKind ? null : responseText.slice(0, 700),
+      responsePreview: (job.monthlyAuditKind || job.oneOffAuditKind) ? null : responseText.slice(0, 700),
       operationJob,
       operationFailure: operationJob && !operationOk ? {
         status: operationJob.status,
