@@ -708,6 +708,39 @@ const monthlyAuditRecoveryJobs = monthlyAuditPrimaries.map((primary) => ({
   monthlyAuditRecovery: true,
 }));
 
+// Owner-authorised, date-bound year-end acceptance; not a monthly recovery.
+export const WEBSITE_170_ONE_OFF_ID = "website-170-acceptance-2026-12-13";
+export const WEBSITE_170_ONE_OFF_DATE = "2026-12-13";
+const website170Acceptance = {
+  ...aimsPostJob({
+    id: WEBSITE_170_ONE_OFF_ID,
+    group: "audits",
+    description: "Run one fresh Website issue #170 acceptance audit after the December monthly audits and RAMS settle.",
+    schedule: { type: "once", date: WEBSITE_170_ONE_OFF_DATE, time: "08:00", timezone: LOCAL_TIME_ZONE, catchUpMinutes: 60 },
+    targetPath: "/audits/website/run",
+    authEnv: "AIMS_API_KEY",
+    requiredServices: ["aims", "rams"],
+    pretriggerOffsets: { health: 20, preflight: 15, warmup: 10 },
+    asyncStatus: {
+      responseIdField: "sessionId",
+      statusPath: "/audits/website/jobs/{id}",
+      statusField: "job.status",
+      successStatuses: ["completed"],
+      pendingStatuses: ["queued", "accepted", "running"],
+      failureStatuses: ["failed"],
+    },
+    body: {
+      sessionId: "AUD-WEBSITE-issue-170-2026-12-13",
+      requestedBy: SERVICE_NAME,
+      notes: "Owner-authorised one-off fresh production acceptance for Website issue #170; exclude KDP under the current audit policy. Preserve December monthly reports and normal cadence.",
+    },
+    requestRetries: 0,
+    consumeFailureWindow: true,
+  }),
+  oneOffAuditKind: "website",
+  oneOffAuditRole: "run",
+};
+
 const kdpRoyaltyFloorJobs = ["14:35", "16:35", "17:35"].map((time) => aimsPostJob({
   id: `kdp-uk-royalty-floor-${time.replace(":", "")}`,
   group: "kdp",
@@ -1106,12 +1139,38 @@ const monthlyAuditRecoveryPowerJobs = monthlyAuditRecoveryJobs.flatMap((job) => 
   }),
 ]);
 
+const website170PowerJobs = [
+  {
+    ...koyebPowerJob({
+      id: "rams-power-resume-website-170-2026-12-13",
+      group: "power-rams",
+      description: "Wake RAMS for the owner-authorised one-off Website acceptance audit.",
+      schedule: { type: "once", date: WEBSITE_170_ONE_OFF_DATE, time: "07:30", timezone: LOCAL_TIME_ZONE, catchUpMinutes: 90 },
+      serviceIdEnv: "KOYEB_SERVICE_ID_RAMS",
+      action: "resume",
+    }),
+    oneOffAuditRole: "wake",
+  },
+  {
+    ...posttriggerPauseJob({
+      id: "rams-power-pause-after-website-170-2026-12-13",
+      group: "power-rams",
+      description: "Pause RAMS after verified one-off Website audit completion and idle check, before the maintenance cutoff.",
+      sourceJobId: WEBSITE_170_ONE_OFF_ID,
+      serviceIdEnv: "KOYEB_SERVICE_ID_RAMS",
+      delayMinutes: 60,
+    }),
+    oneOffAuditRole: "pause",
+  },
+];
+
 const koyebPowerJobs = koyebPowerManagementEnabled()
   ? [
     ramsPowerResumeWebsiteAudit,
     ramsPowerResumeAimsAudit,
     ...ramsAuditPauseJobs,
     ...monthlyAuditRecoveryPowerJobs,
+    ...website170PowerJobs,
   ]
   : [];
 
@@ -1511,6 +1570,7 @@ export const baseJobs = [
   zernioWeeklyQuiz,
   ...monthlyAuditPrimaries,
   ...monthlyAuditRecoveryJobs,
+  website170Acceptance,
   ...kdpWeeklyJobs,
   ...kdpRoyaltyFloorJobs,
   ...kdpPrintPricingJobs,
