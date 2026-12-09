@@ -944,8 +944,8 @@ const blotatoRecoveryStatus = {
         message: "Blotato did not return exactly one scheduling receipt for each expected platform." },
       { type: "arrayEveryEquals", path: "job.result.posts", key: "confirmed", value: true,
         message: "At least one Blotato platform did not confirm scheduling." },
-      { type: "arrayEveryHasIdentifier", path: "job.result.posts", keys: ["postSubmissionId", "scheduleId"],
-        message: "At least one Blotato receipt has no provider submission or schedule ID." },
+      { type: "arrayEveryHasIdentifier", path: "job.result.posts", keys: ["postSubmissionId", "scheduleId"], unique: true,
+        message: "Blotato receipts have missing or duplicate provider submission or schedule IDs." },
     ],
   },
 };

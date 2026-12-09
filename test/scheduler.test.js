@@ -267,6 +267,7 @@ test("Blotato backstops fail closed without every platform's confirmed, identifi
   assert.equal(verify([...complete.slice(1), complete[1]]).failures[0].type, "arrayKeySetEquals");
   assert.equal(verify([{ ...complete[0], confirmed: false }, ...complete.slice(1)]).failures[0].type, "arrayEveryEquals");
   assert.equal(verify([{ ...complete[0], postSubmissionId: " " }, ...complete.slice(1)]).failures[0].type, "arrayEveryHasIdentifier");
+  assert.equal(verify([{ ...complete[0], postSubmissionId: complete[2].postSubmissionId }, ...complete.slice(1)]).failures[0].type, "arrayEveryHasIdentifier");
   assert.equal(verify(complete, { ok: false }).ok, false);
   assert.equal(verify(undefined, { duplicatePrevented: true }).ok, false);
 });

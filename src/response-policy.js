@@ -70,7 +70,11 @@ export function evaluateResponsePolicy(policy, responseText) {
         || (Number.isSafeInteger(value) && value > 0);
       const identifiersPresent = Array.isArray(values) && values.length > 0 && keys.length > 0
         && values.every((item) => keys.some((key) => hasIdentifier(item?.[key])));
-      if (!identifiersPresent) failures.push({
+      const noDuplicates = !check.unique || (identifiersPresent && keys.every((key) => {
+        const ids = values.map((item) => item[key]).filter(hasIdentifier).map((value) => String(value).trim());
+        return new Set(ids).size === ids.length;
+      }));
+      if (!identifiersPresent || !noDuplicates) failures.push({
         type: check.type,
         path: check.path,
         keys,
