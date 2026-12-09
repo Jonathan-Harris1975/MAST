@@ -935,9 +935,22 @@ const blotatoRecoveryStatus = {
   responseIdField: "sessionId",
   statusPath: "/blotato/jobs/{id}",
   statusField: "job.status",
+  // AIMS's render poll is capped at 60m. Give ordinary QA and receipt
+  // reconciliation some runway without monopolizing MAST's shared lane.
+  // This read-only cap is not an AIMS job cancellation or a retry trigger.
+  pollTimeoutMs: 75 * 60_000,
   terminalResponsePolicy: {
-    checks: [{ type: "equals", path: "job.result.ok", value: true,
-      message: "Blotato video did not complete scheduling." }],
+    checks: [
+      { type: "equals", path: "job.result.ok", value: true,
+        message: "Blotato video did not complete scheduling." },
+      { type: "arrayKeySetEquals", path: "job.result.posts", key: "platform",
+        values: ["facebook", "instagram", "tiktok", "youtube"],
+        message: "Blotato did not return exactly one scheduling receipt for each expected platform." },
+      { type: "arrayEveryEquals", path: "job.result.posts", key: "confirmed", value: true,
+        message: "At least one Blotato platform did not confirm scheduling." },
+      { type: "arrayEveryHasIdentifier", path: "job.result.posts", keys: ["postSubmissionId", "scheduleId"], unique: true,
+        message: "Blotato receipts have missing or duplicate provider submission or schedule IDs." },
+    ],
   },
 };
 const blotatoRecoveryJobs = [
