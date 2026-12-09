@@ -936,8 +936,17 @@ const blotatoRecoveryStatus = {
   statusPath: "/blotato/jobs/{id}",
   statusField: "job.status",
   terminalResponsePolicy: {
-    checks: [{ type: "equals", path: "job.result.ok", value: true,
-      message: "Blotato video did not complete scheduling." }],
+    checks: [
+      { type: "equals", path: "job.result.ok", value: true,
+        message: "Blotato video did not complete scheduling." },
+      { type: "arrayKeySetEquals", path: "job.result.posts", key: "platform",
+        values: ["facebook", "instagram", "tiktok", "youtube"],
+        message: "Blotato did not return exactly one scheduling receipt for each expected platform." },
+      { type: "arrayEveryEquals", path: "job.result.posts", key: "confirmed", value: true,
+        message: "At least one Blotato platform did not confirm scheduling." },
+      { type: "arrayEveryHasIdentifier", path: "job.result.posts", keys: ["postSubmissionId", "scheduleId"],
+        message: "At least one Blotato receipt has no provider submission or schedule ID." },
+    ],
   },
 };
 const blotatoRecoveryJobs = [

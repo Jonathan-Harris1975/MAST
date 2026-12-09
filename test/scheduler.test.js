@@ -245,10 +245,79 @@ test("Blotato first and late backstops are weekday-only, idempotent and verify t
     assert.deepEqual(job.requiredServices, ["aims"]);
     assert.equal(job.asyncStatus.statusField, "job.status");
     assert.equal(job.asyncStatus.statusPath, "/blotato/jobs/{id}");
-    assert.deepEqual(job.asyncStatus.terminalResponsePolicy.checks, [
-      { type: "equals", path: "job.result.ok", value: true,
-        message: "Blotato video did not complete scheduling." },
+    assert.deepEqual(job.asyncStatus.terminalResponsePolicy.checks.map((check) => check.type), [
+      "equals", "arrayKeySetEquals", "arrayEveryEquals", "arrayEveryHasIdentifier",
     ]);
+  }
+});
+
+test("Blotato backstops fail closed without every platform's confirmed, identifiable receipt", () => {
+  const policy = baseJobs.find((job) => job.id === "blotato-wednesday-pm-backstop").asyncStatus.terminalResponsePolicy;
+  const complete = [
+    { platform: "youtube", confirmed: true, postSubmissionId: "yt-post" },
+    { platform: "facebook", confirmed: true, scheduleId: "fb-schedule" },
+    { platform: "instagram", confirmed: true, postSubmissionId: "ig-post" },
+    { platform: "tiktok", confirmed: true, scheduleId: "tt-schedule" },
+  ];
+  const verify = (posts, { ok = true, duplicatePrevented = false } = {}) =>
+    evaluateResponsePolicy(policy, JSON.stringify({ duplicatePrevented, job: { status: "completed", result: { ok, posts } } }));
+  assert.equal(verify(complete).ok, true);
+  assert.equal(verify(complete, { duplicatePrevented: true }).ok, true);
+  assert.equal(verify(complete.slice(1)).failures[0].type, "arrayKeySetEquals");
+  assert.equal(verify([...complete.slice(1), complete[1]]).failures[0].type, "arrayKeySetEquals");
+  assert.equal(verify([{ ...complete[0], confirmed: false }, ...complete.slice(1)]).failures[0].type, "arrayEveryEquals");
+  assert.equal(verify([{ ...complete[0], postSubmissionId: " " }, ...complete.slice(1)]).failures[0].type, "arrayEveryHasIdentifier");
+  assert.equal(verify(complete, { ok: false }).ok, false);
+  assert.equal(verify(undefined, { duplicatePrevented: true }).ok, false);
+});
+
+test("Blotato scheduler rejects a terminal partial result and verifies the later exact-slot duplicate", async () => {
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), "mast-blotato-receipts-"));
+  const sessionId = "BLT-ai-at-work-2026-12-09-pm";
+  const stateEnv = { AIMS_API_KEY: "test-token", MAST_STATE_BACKEND: "local", STATE_FILE: path.join(tempDir, "state.json") };
+  const previous = Object.fromEntries(Object.keys(stateEnv).map((key) => [key, process.env[key]]));
+  const complete = ["facebook", "instagram", "tiktok", "youtube"].map((platform) =>
+    ({ platform, confirmed: true, postSubmissionId: `${platform}-retained` }));
+  let providerPosts = complete.slice(0, 3);
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    requests.push(`${req.method} ${req.url}`);
+    const post = req.method === "POST";
+    res.writeHead(post ? 202 : 200, { "content-type": "application/json" });
+    res.end(JSON.stringify(post
+      ? { ok: true, sessionId, started: false, duplicatePrevented: true }
+      : { ok: true, job: { status: "completed", result: { ok: true, posts: providerPosts } } }));
+  });
+  await listen(server);
+  try {
+    Object.assign(process.env, stateEnv);
+    const { runJob } = await import(`../src/scheduler.js?blotato-receipts=${Date.now()}`);
+    const withTestOrigin = (id) => {
+      const definition = baseJobs.find((job) => job.id === id);
+      const url = `http://127.0.0.1:${server.address().port}${definition.targetPath}`;
+      return { ...definition, url, targetUrl: url };
+    };
+    const first = withTestOrigin("blotato-wednesday-pm-backstop");
+    const later = withTestOrigin("blotato-wednesday-pm-late-backstop");
+    const context = { at: new Date("2026-12-09T11:50:00Z"), trigger: "test" };
+    const partial = await runJob(first, context);
+    assert.equal(partial.status, 202);
+    assert.equal(partial.ok, false);
+    assert.equal(partial.asyncFailure.responsePolicy.failures[0].type, "arrayKeySetEquals");
+    assert.equal((await runJob(first, context)).skipped, true);
+    providerPosts = complete;
+    const verified = await runJob(later, { ...context, at: new Date("2026-12-09T14:10:00Z") });
+    assert.equal(verified.ok, true);
+    assert.deepEqual(requests, [
+      "POST /blotato/shorts/ai-at-work/schedule", `GET /blotato/jobs/${sessionId}`,
+      "POST /blotato/shorts/ai-at-work/schedule", `GET /blotato/jobs/${sessionId}`,
+    ]);
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    await close(server);
+    await rm(tempDir, { recursive: true, force: true });
   }
 });
 

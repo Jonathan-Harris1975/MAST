@@ -63,6 +63,22 @@ export function evaluateResponsePolicy(policy, responseText) {
       continue;
     }
 
+    if (check?.type === "arrayEveryHasIdentifier") {
+      const values = valueAtPath(payload, check.path);
+      const keys = Array.isArray(check.keys) ? check.keys : [];
+      const hasIdentifier = (value) => (typeof value === "string" && value.trim().length > 0)
+        || (Number.isSafeInteger(value) && value > 0);
+      const identifiersPresent = Array.isArray(values) && values.length > 0 && keys.length > 0
+        && values.every((item) => keys.some((key) => hasIdentifier(item?.[key])));
+      if (!identifiersPresent) failures.push({
+        type: check.type,
+        path: check.path,
+        keys,
+        message: check.message || `${check.path} contains an item without a required identifier.`,
+      });
+      continue;
+    }
+
     if (check?.type === "fieldsEqual") {
       const left = valueAtPath(payload, check.leftPath);
       const right = valueAtPath(payload, check.rightPath);
