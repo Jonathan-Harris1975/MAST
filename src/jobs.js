@@ -949,6 +949,7 @@ const blotatoRecoveryStatus = {
       { type: "arrayEveryEquals", path: "job.result.posts", key: "confirmed", value: true,
         message: "At least one Blotato platform did not confirm scheduling." },
       { type: "arrayEveryHasIdentifier", path: "job.result.posts", keys: ["postSubmissionId", "scheduleId"], unique: true,
+        // Uniqueness is enforced independently per key (postSubmissionId and scheduleId), not across keys.
         message: "Blotato receipts have missing or duplicate provider submission or schedule IDs." },
     ],
   },

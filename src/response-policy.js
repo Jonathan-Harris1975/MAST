@@ -67,18 +67,18 @@ export function evaluateResponsePolicy(policy, responseText) {
       const values = valueAtPath(payload, check.path);
       const keys = Array.isArray(check.keys) ? check.keys : [];
       const hasIdentifier = (value) => (typeof value === "string" && value.trim().length > 0)
-        || (Number.isSafeInteger(value) && value > 0);
+        || (Number.isSafeInteger(value) && value >= 0);
       const identifiersPresent = Array.isArray(values) && values.length > 0 && keys.length > 0
         && values.every((item) => keys.some((key) => hasIdentifier(item?.[key])));
       const noDuplicates = !check.unique || (identifiersPresent && keys.every((key) => {
-        const ids = values.map((item) => item[key]).filter(hasIdentifier).map((value) => String(value).trim());
+        const ids = values.map((item) => item[key]).filter(hasIdentifier).map((value) => String(value).trim()); // coerce to canonical string representation (numbers become strings; no case normalization)
         return new Set(ids).size === ids.length;
       }));
       if (!identifiersPresent || !noDuplicates) failures.push({
         type: check.type,
         path: check.path,
         keys,
-        message: check.message || `${check.path} contains an item without a required identifier.`,
+        message: check.message || (check.unique ? `${check.path} contains an item with a missing or duplicate identifier.` : `${check.path} contains an item without a required identifier.`),
       });
       continue;
     }
