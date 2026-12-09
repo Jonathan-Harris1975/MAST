@@ -935,6 +935,10 @@ const blotatoRecoveryStatus = {
   responseIdField: "sessionId",
   statusPath: "/blotato/jobs/{id}",
   statusField: "job.status",
+  // AIMS's render poll is capped at 60m. Give ordinary QA and receipt
+  // reconciliation some runway without monopolizing MAST's shared lane.
+  // This read-only cap is not an AIMS job cancellation or a retry trigger.
+  pollTimeoutMs: 75 * 60_000,
   terminalResponsePolicy: {
     checks: [
       { type: "equals", path: "job.result.ok", value: true,

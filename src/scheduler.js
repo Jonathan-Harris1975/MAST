@@ -1,6 +1,7 @@
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { dirname } from "node:path";
+import { setTimeout as abortableSleep } from "node:timers/promises";
 import { jobs, LOCAL_TIME_ZONE, SERVICE_NAME, USER_AGENT, koyebServiceUrl, WEBSITE_170_ONE_OFF_ID, WEBSITE_170_ONE_OFF_DATE } from "./jobs.js";
 import { aimsUrl } from "./service-origins.js";
 import { sendOperationalEvent } from "./alerts.js";
@@ -1053,6 +1054,9 @@ export function resultSummary(result) {
     asyncStatus: result.asyncJob?.status || result.asyncFailure?.status || null,
     asyncId: result.asyncJob?.asyncId || result.asyncFailure?.asyncId || null,
     asyncPolicyFailures: result.asyncFailure?.responsePolicy?.failures || [],
+    ...(result.group === "blotato-recovery" ? {
+      asyncPhase: result.asyncJob?.phase || result.asyncFailure?.phase || null,
+    } : {}),
     ...(result.group === "kdp" ? { kdpOutcome: kdpTerminalOutcome(result) } : {}),
     ...(result.asyncJob?.auditOutcome ? { auditOutcome: result.asyncJob.auditOutcome } : {}),
   };
@@ -1155,7 +1159,8 @@ async function fetchWithTimeout(url, options, timeoutMs) {
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    return await fetch(url, { ...options, signal: controller.signal });
+    const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
+    return await fetch(url, { ...options, signal });
   } finally {
     clearTimeout(timer);
   }
@@ -1174,6 +1179,7 @@ export async function fetchWithRetry(url, options, config) {
   let lastError;
 
   for (let attempt = 0; attempt <= config.requestRetries; attempt += 1) {
+    options.signal?.throwIfAborted();
     try {
       const response = await fetchWithTimeout(url, options, config.requestTimeoutMs);
       if (response.ok || ![408, 500, 502, 503, 504].includes(response.status)
@@ -1184,7 +1190,9 @@ export async function fetchWithRetry(url, options, config) {
       if (attempt === config.requestRetries) throw error;
     }
 
-    await sleep(config.requestRetryBaseMs * Math.max(1, attempt + 1));
+    const retryDelay = config.requestRetryBaseMs * Math.max(1, attempt + 1);
+    if (options.signal) await abortableSleep(retryDelay, undefined, { signal: options.signal });
+    else await sleep(retryDelay);
   }
 
   throw lastError || new Error("Request failed before response was created");
@@ -1254,40 +1262,61 @@ async function waitForConfiguredAsyncStatus(job, responseText) {
   const successStatuses = new Set(config.successStatuses || ["completed"]);
   const failureStatuses = new Set(config.failureStatuses || ["failed"]);
   const pendingStatuses = new Set(config.pendingStatuses || ["queued", "accepted", "running"]);
-  const deadline = Date.now() + CONFIG.aimsOperationTimeoutMs;
-
-  while (Date.now() < deadline) {
-    const response = await fetchWithRetry(statusUrl, {
-      method: "GET",
-      headers: buildRequestHeaders(job, `poll:${asyncId}`),
-      redirect: "follow",
-    }, CONFIG);
-    const text = await response.text();
-    if (!response.ok) throw new Error(`${job.id} async status returned HTTP ${response.status}: ${text.slice(0, 300)}`);
-    const statusPayload = JSON.parse(text);
-    const currentStatus = valueAtPath(statusPayload, config.statusField || "status");
-    if (!currentStatus) throw new Error(`${job.id} async status response omitted ${config.statusField || "status"}`);
-    const current = statusPayload?.job || statusPayload;
-    if (successStatuses.has(currentStatus) || failureStatuses.has(currentStatus)) {
-      let terminalResponsePolicy = evaluateResponsePolicy(config.terminalResponsePolicy, text);
-      if (job.monthlyAuditKind || job.oneOffAuditKind) {
-        const auditOutcome = monthlyAuditOutcome(job.monthlyAuditKind || job.oneOffAuditKind, current);
-        const incomplete = Object.entries(auditOutcome)
-          .filter(([key, value]) => key !== "ramsRunId" && value !== true)
-          .map(([key]) => ({ message: `Missing verified monthly audit evidence: ${key}` }));
-        if (incomplete.length) {
-          terminalResponsePolicy = { ok: false, checked: true, failures: [...(terminalResponsePolicy.failures || []), ...incomplete] };
+  const bounded = Number.isSafeInteger(config.pollTimeoutMs) && config.pollTimeoutMs > 0;
+  const timeoutMs = bounded
+    ? Math.max(1, Math.floor(Math.min(config.pollTimeoutMs, CONFIG.aimsOperationTimeoutMs)))
+    : CONFIG.aimsOperationTimeoutMs;
+  const deadline = Date.now() + timeoutMs;
+  // Keep the same signal alive through GET headers, body and retry sleeps.
+  // A stalled status response must not extend the Blotato observation window.
+  const pollSignal = bounded ? AbortSignal.timeout(timeoutMs) : null;
+  let lastObserved = null;
+  try {
+    while (Date.now() < deadline) {
+      const response = await fetchWithRetry(statusUrl, {
+        method: "GET",
+        headers: buildRequestHeaders(job, `poll:${asyncId}`),
+        redirect: "follow",
+        ...(pollSignal ? { signal: pollSignal } : {}),
+      }, CONFIG);
+      const text = await response.text();
+      if (!response.ok) throw new Error(`${job.id} async status returned HTTP ${response.status}: ${text.slice(0, 300)}`);
+      const statusPayload = JSON.parse(text);
+      const currentStatus = valueAtPath(statusPayload, config.statusField || "status");
+      if (!currentStatus) throw new Error(`${job.id} async status response omitted ${config.statusField || "status"}`);
+      const current = statusPayload?.job || statusPayload;
+      lastObserved = { status: currentStatus, phase: current.phase || null };
+      if (successStatuses.has(currentStatus) || failureStatuses.has(currentStatus)) {
+        let terminalResponsePolicy = evaluateResponsePolicy(config.terminalResponsePolicy, text);
+        if (job.monthlyAuditKind || job.oneOffAuditKind) {
+          const auditOutcome = monthlyAuditOutcome(job.monthlyAuditKind || job.oneOffAuditKind, current);
+          const incomplete = Object.entries(auditOutcome)
+            .filter(([key, value]) => key !== "ramsRunId" && value !== true)
+            .map(([key]) => ({ message: `Missing verified monthly audit evidence: ${key}` }));
+          if (incomplete.length) {
+            terminalResponsePolicy = { ok: false, checked: true, failures: [...(terminalResponsePolicy.failures || []), ...incomplete] };
+          }
+          // Persist and log an allowlisted receipt, never raw report references.
+          return { status: currentStatus, asyncId, statusUrl, auditOutcome, terminalResponsePolicy };
         }
-        // Persist and log an allowlisted receipt, never raw report references.
-        return { status: currentStatus, asyncId, statusUrl, auditOutcome, terminalResponsePolicy };
+        return { ...current, status: currentStatus, asyncId, statusUrl, terminalResponsePolicy };
       }
-      return { ...current, status: currentStatus, asyncId, statusUrl, terminalResponsePolicy };
+      if (!pendingStatuses.has(currentStatus)) throw new Error(`Unexpected ${job.id} async status: ${currentStatus}`);
+      if (pollSignal) await abortableSleep(CONFIG.aimsOperationPollIntervalMs, undefined, { signal: pollSignal });
+      else await sleep(CONFIG.aimsOperationPollIntervalMs);
     }
-    if (!pendingStatuses.has(currentStatus)) throw new Error(`Unexpected ${job.id} async status: ${currentStatus}`);
-    await sleep(CONFIG.aimsOperationPollIntervalMs);
+  } catch (error) {
+    if (!pollSignal?.aborted) throw error;
   }
 
-  throw new Error(`${job.id} async job ${asyncId} exceeded ${CONFIG.aimsOperationTimeoutMs}ms timeout`);
+  if (bounded) {
+    throw Object.assign(new Error(`${job.id} stopped observing async job ${asyncId} after ${timeoutMs}ms; upstream outcome unverified`), {
+      code: "async-observation-timeout",
+      asyncId,
+      lastObserved,
+    });
+  }
+  throw new Error(`${job.id} async job ${asyncId} exceeded ${timeoutMs}ms timeout`);
 }
 
 async function waitForAimsOperation(job, responseText) {
@@ -1705,6 +1734,14 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
       ok: false,
       errorName: error?.name || "Error",
       errorMessage: error?.message || String(error),
+      ...(error?.code === "async-observation-timeout" ? {
+        reason: error.code,
+        asyncFailure: {
+          status: error.lastObserved?.status || "unverified",
+          phase: error.lastObserved?.phase || null,
+          asyncId: error.asyncId,
+        },
+      } : {}),
       payload: payload || null,
       startedAt: startedAt.toISOString(),
       finishedAt: finishedAt.toISOString(),
