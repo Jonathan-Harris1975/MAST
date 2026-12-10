@@ -35,7 +35,7 @@ test("MAST schedules independent Monday mini-series and Thursday podcast promoti
   const backstop = baseJobs.find(x => x.id === "zernio-thursday-podcast-promo-backstop");
   assert.ok(backstop);
   assert.deepEqual(backstop.schedule, {
-    type: "weekly", days: ["thursday"], time: "17:05", timezone: "Europe/London", catchUpMinutes: 60,
+    type: "weekly", days: ["thursday"], time: "17:15", timezone: "Europe/London", catchUpMinutes: 60,
   });
   assert.deepEqual(backstop.pretriggerOffsets, { health: 45, preflight: 25, warmup: 10 });
   assert.equal(backstop.executionLane, "aims-heavy");
@@ -44,9 +44,9 @@ test("MAST schedules independent Monday mini-series and Thursday podcast promoti
   assert.equal(backstop.asyncStatus.statusPath, promo.asyncStatus.statusPath);
   assert.equal(backstop.requestRetries, 0);
   assert.equal(backstop.consumeFailureWindow, true);
-  assert.equal(isTimedJobDue(backstop, new Date("2026-11-19T17:05:00Z")), true);
+  assert.equal(isTimedJobDue(backstop, new Date("2026-11-19T17:15:00Z")), true);
   assert.equal(isTimedJobDue(backstop, new Date("2026-11-19T17:04:00Z")), false);
-  assert.equal(isTimedJobDue(backstop, new Date("2026-11-18T17:05:00Z")), false);
+  assert.equal(isTimedJobDue(backstop, new Date("2026-11-18T17:15:00Z")), false);
 });
 
 test("Mast does not double-schedule Friday or unrelated daily Zernio content", () => {
@@ -65,6 +65,6 @@ test("Mast does not double-schedule Friday or unrelated daily Zernio content", (
       job.schedule.days?.includes(day)).length, 1);
   }
   assert.equal(baseJobs.filter(job => job.executionLane === "aims-heavy" &&
-    job.schedule?.type === "weekly" && job.schedule?.time === "17:05" &&
+    job.schedule?.type === "weekly" && job.schedule?.time === "17:15" &&
     job.schedule.days?.includes("thursday")).length, 1);
 });
