@@ -31,12 +31,29 @@ test("MAST schedules independent Monday mini-series and Thursday podcast promoti
   assert.equal(isTimedJobDue(mini, new Date("2026-11-17T14:30:00Z")), false);
   assert.equal(isTimedJobDue(promo, new Date("2026-11-19T14:30:00Z")), true);
   assert.equal(isTimedJobDue(promo, new Date("2026-11-18T14:30:00Z")), false);
+
+  const backstop = baseJobs.find(x => x.id === "zernio-thursday-podcast-promo-backstop");
+  assert.ok(backstop);
+  assert.deepEqual(backstop.schedule, {
+    type: "weekly", days: ["thursday"], time: "17:05", timezone: "Europe/London", catchUpMinutes: 60,
+  });
+  assert.deepEqual(backstop.pretriggerOffsets, { health: 45, preflight: 25, warmup: 10 });
+  assert.equal(backstop.executionLane, "aims-heavy");
+  assert.equal(backstop.group, "zernio-editorial");
+  assert.equal(backstop.targetPath, promo.targetPath);
+  assert.equal(backstop.asyncStatus.statusPath, promo.asyncStatus.statusPath);
+  assert.equal(backstop.requestRetries, 0);
+  assert.equal(backstop.consumeFailureWindow, true);
+  assert.equal(isTimedJobDue(backstop, new Date("2026-11-19T17:05:00Z")), true);
+  assert.equal(isTimedJobDue(backstop, new Date("2026-11-19T17:04:00Z")), false);
+  assert.equal(isTimedJobDue(backstop, new Date("2026-11-18T17:05:00Z")), false);
 });
 
 test("Mast does not double-schedule Friday or unrelated daily Zernio content", () => {
   const scheduled = baseJobs.filter(job => job.group === "zernio-editorial");
   assert.deepEqual(scheduled.map(job => job.id).sort(), [
     "zernio-thursday-podcast-promo",
+    "zernio-thursday-podcast-promo-backstop",
     "zernio-weekly-mini-series",
   ]);
   const daily = baseJobs.filter(job => /^zernio-(monday|thursday)$/.test(job.id));
@@ -47,4 +64,7 @@ test("Mast does not double-schedule Friday or unrelated daily Zernio content", (
       job.schedule?.type === "weekly" && job.schedule?.time === at &&
       job.schedule.days?.includes(day)).length, 1);
   }
+  assert.equal(baseJobs.filter(job => job.executionLane === "aims-heavy" &&
+    job.schedule?.type === "weekly" && job.schedule?.time === "17:05" &&
+    job.schedule.days?.includes("thursday")).length, 1);
 });
