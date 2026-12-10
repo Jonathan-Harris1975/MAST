@@ -621,6 +621,19 @@ const zernioWeeklyEditorialJobs = [
   },
 }));
 
+// The primary Thursday editorial admission can be lost without an AIMS receipt
+// when scheduler readiness changes during its bounded catch-up window. Run one
+// later, independently receipted recovery admission before the 18:30 publish
+// slot. AIMS remains the exact-slot authority, so an already-scheduled promo is
+// returned through its normal duplicate-safe boundary rather than published twice.
+const zernioPodcastPromoBackstop = {
+  ...zernioWeeklyEditorialJobs.find(job => job.id === "zernio-thursday-podcast-promo"),
+  id: "zernio-thursday-podcast-promo-backstop",
+  description: "Recover a missing Thursday podcast promotion admission before its 18:30 publish slot.",
+  schedule: { type: "weekly", days: ["thursday"], time: "17:05", timezone: LOCAL_TIME_ZONE, catchUpMinutes: 60 },
+  pretriggerOffsets: { health: 45, preflight: 25, warmup: 10 },
+};
+
 const zernioWeeklyQuiz = aimsPostJob({
   id: "zernio-weekly-quiz",
   group: "zernio-quiz",
@@ -1584,6 +1597,7 @@ export const baseJobs = [
   ...zernioDailyJobs,
   ...zernioNewsletterPromoJobs,
   ...zernioWeeklyEditorialJobs,
+  zernioPodcastPromoBackstop,
   zernioWeeklyQuiz,
   ...monthlyAuditPrimaries,
   ...monthlyAuditRecoveryJobs,
