@@ -170,16 +170,16 @@ checks verify publication without permitting out-of-window submissions. Deploy
 the companion AIMS update route before this schedule change.
 
 The **live print production worker** runs Monday–Thursday at 16:10 Europe/London,
-with a 20-minute scheduler catch-up allowance, ending at 16:30. It uses the existing authenticated
+with a 40-minute scheduler catch-up allowance, ending at 16:50. It uses the existing authenticated
 AIMS KDP browser, private PDF/cover generation, D1 state, and per-format creation/
-first-submission quotas. The operator rollout target is up to **ten books per
-UTC week**, with a maximum of three books per production day, independently
-metering paperback and hardcover creation and first submission. KDP may apply
+first-submission quotas. The UTC-week ceiling is **two creations and two first
+submissions per print format**, with a maximum of three books checked per
+production run. KDP may apply
 a lower account ceiling; an observed denial stops the batch and fails MAST.
 Friday remains reserved for the new-book service.
 The acceptance contract requires `result.schemaVersion: 1`, `result.ok: true`,
-`result.capacity.weeklyLimitPerFormat: 10`,
-`result.maxBooksPerRun: 3`, `result.quotaUsageAfter.weeklyLimitPerFormat: 10`
+`result.capacity.weeklyLimitPerFormat` of 1 or 2,
+`result.maxBooksPerRun: 3`, `result.quotaUsageAfter.weeklyLimitPerFormat: 2`
 and `result.externalWeeklyLimitDetected: false`. MAST cannot guarantee an earlier asynchronous
 KDP worker has finished purely from scheduled times. Before enabling live print
 publication, AIMS must enforce cross-workflow exclusion and print-specific
