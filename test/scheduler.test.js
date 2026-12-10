@@ -7,7 +7,7 @@ import path from "node:path";
 import { baseJobs, collisionSafeAuditClock, HIVE_GOVERNED_REPOSITORIES, jobs, pretriggerJobs } from "../src/jobs.js";
 import { evaluateResponsePolicy } from "../src/response-policy.js";
 import { aimsBaseUrl } from "../src/service-origins.js";
-import { oneOffAuditAdmissionReason, buildRequestHeaders, buildRunKey, dueJobPriority, isTimedJobDue, jobScheduleDue, nextRunForJob, requiredServiceStates, requiredServicesReady, serviceHealthUrl, failedWindowRetryEligible, responseReportsFailure, retryNotBefore, fetchWithRetry, resultSummary } from "../src/scheduler.js";
+import { asyncObservationBudget, oneOffAuditAdmissionReason, buildRequestHeaders, buildRunKey, dueJobPriority, isTimedJobDue, jobScheduleDue, nextRunForJob, requiredServiceStates, requiredServicesReady, serviceHealthUrl, failedWindowRetryEligible, responseReportsFailure, retryNotBefore, fetchWithRetry, resultSummary } from "../src/scheduler.js";
 
 function listen(server) {
   return new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -16,6 +16,18 @@ function listen(server) {
 function close(server) {
   return new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
 }
+
+test("weekly KDP research stops holding the shared lane at 15:20 London", () => {
+  const job = baseJobs.find(item => item.id === "kdp-weekly-research");
+  assert.equal(job.executionLane, "aims-heavy");
+  const budget = value => asyncObservationBudget(job, new Date(value), 6 * 60 * 60_000);
+  assert.deepEqual(budget("2026-12-10T14:07:37Z"), { bounded: true, timeoutMs: 4_343_000 });
+  assert.deepEqual(budget("2026-07-09T14:19:59Z"), { bounded: true, timeoutMs: 1_000 });
+  assert.deepEqual(budget("2026-07-09T14:20:00Z"), { bounded: true, timeoutMs: 0 });
+  assert.deepEqual(budget("2026-12-10T16:10:00Z"), { bounded: true, timeoutMs: 0 });
+  const print = baseJobs.find(item => item.id === "kdp-print-production");
+  assert.equal(asyncObservationBudget(print).bounded, false);
+});
 
 const operationIds = [
   "operation-monday-am", "operation-tuesday-am", "operation-wednesday-am",

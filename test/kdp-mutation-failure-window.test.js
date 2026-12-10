@@ -17,7 +17,7 @@ test("mutation-capable KDP lanes are one-shot per window, not read-only audit or
   }
 });
 
-test("KDP terminal failures do not resubmit a durable slot; completion is separate from write evidence", async () => {
+test("KDP terminal failures do not resubmit a durable slot; completion is separate from write evidence", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "mast-kdp-mutation-"));
   const saved = { backend: process.env.MAST_STATE_BACKEND, file: process.env.STATE_FILE };
   const posts = [];
@@ -89,11 +89,14 @@ test("KDP terminal failures do not resubmit a durable slot; completion is separa
     assert.equal(posts.length, 3);
 
     const research = realJob("kdp-weekly-research");
+    t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-02T12:00:00Z") });
     const blocked = await afterRestart(research, { at: new Date("2026-12-02T12:00:00Z"), trigger: "test" });
     assert.equal(blocked.ok, false);
+    t.mock.timers.setTime(Date.parse("2026-12-02T12:30:00Z"));
     const repeated = await afterRestart(research, { at: new Date("2026-12-02T12:30:00Z"), trigger: "test" });
     assert.equal(repeated.reason, "already-ran-for-this-schedule-window");
     assert.equal(posts.length, 4);
+    t.mock.timers.setTime(Date.parse("2026-12-03T12:00:00Z"));
     const next = await afterRestart(research, { at: new Date("2026-12-03T12:00:00Z"), trigger: "test" });
     assert.equal(next.ok, false);
     assert.equal(posts.length, 5);
