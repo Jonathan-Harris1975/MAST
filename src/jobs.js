@@ -630,7 +630,7 @@ const zernioPodcastPromoBackstop = {
   ...zernioWeeklyEditorialJobs.find(job => job.id === "zernio-thursday-podcast-promo"),
   id: "zernio-thursday-podcast-promo-backstop",
   description: "Recover a missing Thursday podcast promotion admission before its 18:30 publish slot.",
-  schedule: { type: "weekly", days: ["thursday"], time: "17:05", timezone: LOCAL_TIME_ZONE, catchUpMinutes: 60 },
+  schedule: { type: "weekly", days: ["thursday"], time: "17:15", timezone: LOCAL_TIME_ZONE, catchUpMinutes: 60 },
   pretriggerOffsets: { health: 45, preflight: 25, warmup: 10 },
 };
 
