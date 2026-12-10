@@ -863,6 +863,9 @@ const kdpWeeklyJobs = [
     targetPath: "/kdp/research/weekly/run", authEnv: "AIMS_API_KEY", requiredServices: ["aims"],
     asyncStatus: {
       responseIdField: "sessionId", statusPath: "/kdp/jobs/weekly-research/{id}", statusField: "status",
+      // Allow terminal read-back after the 15:00 update close, then release the
+      // shared lane for the separately scheduled price and print workers.
+      pollUntilLocalTime: "15:20",
       terminalResponsePolicy: { checks: [{ type: "equals", path: "result.ok", value: true, message: "KDP research did not complete." }] },
     },
   }),

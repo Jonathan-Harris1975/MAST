@@ -1241,6 +1241,21 @@ export function monthlyAuditOutcome(kind, current) {
   };
 }
 
+export function asyncObservationBudget(job, at = new Date(), maximumMs = CONFIG.aimsOperationTimeoutMs) {
+  const config = job.asyncStatus || {};
+  let bounded = Number.isSafeInteger(config.pollTimeoutMs) && config.pollTimeoutMs > 0;
+  let timeoutMs = bounded ? Math.min(config.pollTimeoutMs, maximumMs) : maximumMs;
+  if (config.pollUntilLocalTime !== undefined) {
+    const cutoff = minuteOfDay(config.pollUntilLocalTime);
+    if (cutoff === null) throw new Error(`${job.id} has an invalid async observation cutoff`);
+    const localMinute = minuteOfDay(localParts(at, job.schedule?.timezone || LOCAL_TIME_ZONE).time);
+    const remainingMs = (cutoff - localMinute) * 60_000 - at.getTime() % 60_000;
+    timeoutMs = Math.min(timeoutMs, Math.max(0, remainingMs));
+    bounded = true;
+  }
+  return { bounded, timeoutMs: Math.floor(timeoutMs) };
+}
+
 async function waitForConfiguredAsyncStatus(job, responseText) {
   const config = job.asyncStatus;
   if (!config) return null;
@@ -1262,13 +1277,11 @@ async function waitForConfiguredAsyncStatus(job, responseText) {
   const successStatuses = new Set(config.successStatuses || ["completed"]);
   const failureStatuses = new Set(config.failureStatuses || ["failed"]);
   const pendingStatuses = new Set(config.pendingStatuses || ["queued", "accepted", "running"]);
-  const bounded = Number.isSafeInteger(config.pollTimeoutMs) && config.pollTimeoutMs > 0;
-  const timeoutMs = bounded
-    ? Math.max(1, Math.floor(Math.min(config.pollTimeoutMs, CONFIG.aimsOperationTimeoutMs)))
-    : CONFIG.aimsOperationTimeoutMs;
-  const deadline = Date.now() + timeoutMs;
+  const started = new Date();
+  const { bounded, timeoutMs } = asyncObservationBudget(job, started);
+  const deadline = started.getTime() + timeoutMs;
   // Keep the same signal alive through GET headers, body and retry sleeps.
-  // A stalled status response must not extend the Blotato observation window.
+  // A stalled status response must not extend a bounded observation window.
   const pollSignal = bounded ? AbortSignal.timeout(timeoutMs) : null;
   let lastObserved = null;
   try {
