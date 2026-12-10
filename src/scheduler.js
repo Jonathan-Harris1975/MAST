@@ -1248,8 +1248,13 @@ export function asyncObservationBudget(job, at = new Date(), maximumMs = CONFIG.
   if (config.pollUntilLocalTime !== undefined) {
     const cutoff = minuteOfDay(config.pollUntilLocalTime);
     if (cutoff === null) throw new Error(`${job.id} has an invalid async observation cutoff`);
-    const localMinute = minuteOfDay(localParts(at, job.schedule?.timezone || LOCAL_TIME_ZONE).time);
-    const remainingMs = (cutoff - localMinute) * 60_000 - at.getTime() % 60_000;
+    const timezone = job.schedule?.timezone || LOCAL_TIME_ZONE;
+    const parts = localParts(at, timezone);
+    const instants = resolveLocalScheduledInstants(parts.date, config.pollUntilLocalTime, timezone);
+    const nowMs = at.getTime();
+    const minuteStart = Math.floor(nowMs / 60_000) * 60_000;
+    const cutoffInstant = instants.find((instant) => instant >= minuteStart);
+    const remainingMs = cutoffInstant === undefined ? 0 : cutoffInstant - nowMs;
     timeoutMs = Math.min(timeoutMs, Math.max(0, remainingMs));
     bounded = true;
   }
