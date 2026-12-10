@@ -626,12 +626,18 @@ const zernioWeeklyEditorialJobs = [
 // later, independently receipted recovery admission before the 18:30 publish
 // slot. AIMS remains the exact-slot authority, so an already-scheduled promo is
 // returned through its normal duplicate-safe boundary rather than published twice.
+const primaryPodcastPromo = zernioWeeklyEditorialJobs.find(job => job.id === "zernio-thursday-podcast-promo");
+if (!primaryPodcastPromo) {
+  throw new Error("zernioPodcastPromoBackstop: primary job missing");
+}
 const zernioPodcastPromoBackstop = {
-  ...zernioWeeklyEditorialJobs.find(job => job.id === "zernio-thursday-podcast-promo"),
+  ...primaryPodcastPromo,
   id: "zernio-thursday-podcast-promo-backstop",
+  group: "zernio-editorial-backstop",
   description: "Recover a missing Thursday podcast promotion admission before its 18:30 publish slot.",
   schedule: { type: "weekly", days: ["thursday"], time: "17:15", timezone: LOCAL_TIME_ZONE, catchUpMinutes: 60 },
   pretriggerOffsets: { health: 45, preflight: 25, warmup: 10 },
+  executionLane: null,
 };
 
 const zernioWeeklyQuiz = aimsPostJob({
