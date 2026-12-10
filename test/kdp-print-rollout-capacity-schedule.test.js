@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { baseJobs } from "../src/jobs.js";
+import { buildRunKey, jobScheduleDue } from "../src/scheduler.js";
 
 test("live print production dispatches the AIMS publishing worker Monday–Thursday", () => {
   const job = baseJobs.find(item => item.id === "kdp-print-production");
@@ -9,7 +10,7 @@ test("live print production dispatches the AIMS publishing worker Monday–Thurs
   assert.equal(job.schedule.type, "weekly");
   assert.deepEqual(job.schedule.days, ["monday", "tuesday", "wednesday", "thursday"]);
   assert.equal(job.schedule.time, "16:10");
-  assert.equal(job.schedule.catchUpMinutes, 20);
+  assert.equal(job.schedule.catchUpMinutes, 40);
   assert.equal(job.consumeFailureWindow, true, "Never replay a failed KDP print POST in the same window");
   assert.equal(job.schedule.timezone, "Europe/London");
   assert.equal(job.targetPath, "/kdp/print/production/run");
@@ -26,6 +27,18 @@ test("live print production dispatches the AIMS publishing worker Monday–Thurs
   ]);
   assert.ok(!baseJobs.some(item => item.id === "kdp-print-rollout-capacity-plan"),
     "Capacity planning must not be mistaken for an additional print production run.");
+});
+
+test("print can recover after the heavy lane clears without reopening an admitted slot", () => {
+  const print = baseJobs.find(item => item.id === "kdp-print-production");
+  const scheduled = new Date("2026-12-09T16:10:00Z");
+  const laneReleased = new Date("2026-12-09T16:36:12Z");
+  const lastRunKeys = { [print.id]: buildRunKey(print, scheduled) };
+  assert.equal(buildRunKey(print, laneReleased), lastRunKeys[print.id]);
+  assert.equal(jobScheduleDue(print, laneReleased, {}), true);
+  assert.equal(jobScheduleDue(print, laneReleased, { lastRunKeys }), false);
+  assert.equal(jobScheduleDue(print, new Date("2026-12-09T16:50:00Z"), {}), false);
+  assert.equal(jobScheduleDue(print, new Date("2026-12-11T16:36:12Z"), {}), false);
 });
 
 test("Monday source preflight and Friday book creation are untouched", () => {
@@ -64,6 +77,6 @@ test("late KDP maintenance stays eligible while print production occupies the sh
     assert.equal(hour * 60 + minute + catchUpMinutes, 19 * 60, id);
   }
   const print = baseJobs.find(item => item.id === "kdp-print-production");
-  assert.equal(print.schedule.catchUpMinutes, 20, "KDP print must not start at 17:40 and starve downstream jobs");
+  assert.ok(print.schedule.catchUpMinutes <= 40, "Print admission must close before the 17:05 verification slot");
   assert.equal(print.consumeFailureWindow, true, "a failed KDP mutation must be settled for the day");
 });
