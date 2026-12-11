@@ -14,6 +14,93 @@ import autonomy_admission_check as admission_check  # noqa: E402
 import native_auto_merge as native_merge  # noqa: E402
 
 
+class MastRenovateToolchainTests(unittest.TestCase):
+    def setUp(self):
+        from routine_dependency_admission import mast_renovate_toolchain_update
+        self.update = mast_renovate_toolchain_update
+        self.old = (
+            "      - name: Set up Node.js for Renovate validation\n"
+            "        uses: actions/setup-node@" + "a" * 40 + " # v7.2.0\n"
+            "        with:\n"
+            "          node-version: 24.22.3\n"
+            "      - name: Prove malformed Renovate configuration fails strict validation\n"
+            "        run: npm test\n"
+        )
+        self.new = self.old.replace("24.22.3", "24.24.0")
+
+    def published(self, path):
+        self.assertEqual(path, "/repos/nodejs/node/releases/tags/v24.24.0")
+        return {"tag_name": "v24.24.0", "draft": False, "prerelease": False,
+                "published_at": "2026-12-09T08:56:39Z"}
+
+    def test_exact_historical_minor_update_is_routine(self):
+        self.assertTrue(self.update(self.old, self.new, self.published))
+
+    def test_other_workflow_changes_and_unsafe_versions_are_not_routine(self):
+        for changed in (
+            self.old,
+            self.old.replace("24.22.3", "25.0.0"),
+            self.old.replace("24.22.3", "24.21.0"),
+            self.old.replace("24.22.3", "24"),
+            self.old.replace("24.22.3", "24.24.0-rc.1"),
+            self.new.replace("npm test", "npm start"),
+            self.new.replace("with:", "permissions:"),
+            self.new.replace("a" * 40, "b" * 40),
+            self.new.replace("for Renovate validation", "for production deployment"),
+            self.new + self.new,
+        ):
+            with self.subTest(changed=changed):
+                self.assertFalse(self.update(self.old, changed, self.published))
+
+    def test_draft_prerelease_missing_and_wrong_release_are_not_routine(self):
+        for fields in (
+            {"draft": True}, {"prerelease": True}, {"published_at": None}, {"tag_name": "v24.24.1"},
+        ):
+            with self.subTest(fields=fields):
+                self.assertFalse(self.update(self.old, self.new,
+                                             lambda path: {**self.published(path), **fields}))
+
+    def test_full_admission_revalidates_current_head_and_blocks_holds(self):
+        from routine_dependency_admission import MAST_RENOVATE_WORKFLOW, verified_routine_dependency_update
+        repo = "Jonathan-Harris1975/MAST"
+        base, head = "a" * 40, "b" * 40
+        pr = {"number": 296, "state": "open", "draft": False, "user": {"login": "renovate[bot]"},
+              "labels": [{"name": "dependency:auto-eligible"}],
+              "base": {"sha": base, "ref": "main"},
+              "head": {"sha": head, "ref": "renovate/node-24.x", "repo": {"full_name": repo}}}
+        current = dict(pr)
+
+        def read(path):
+            if path.startswith("/repos/nodejs/node/"):
+                return self.published(path)
+            responses = {
+                f"/repos/{repo}/compare/{base}...{head}": {
+                    "merge_base_commit": {"sha": base},
+                    "files": [{"filename": MAST_RENOVATE_WORKFLOW, "status": "modified"}],
+                },
+                f"/repos/{repo}/pulls/296": current,
+                f"/repos/{repo}/commits/main": {"sha": base},
+            }
+            return responses[path]
+
+        def tree(_get, _repo, revision):
+            return {MAST_RENOVATE_WORKFLOW: {
+                "type": "blob", "mode": "100644", "sha": revision,
+                "text": self.old if revision == base else self.new,
+            }}
+
+        with (
+            patch("routine_dependency_admission.tree", side_effect=tree),
+            patch("routine_dependency_admission.read_blob", side_effect=lambda _g, _r, e: e["text"]),
+        ):
+            self.assertTrue(verified_routine_dependency_update(pr, [MAST_RENOVATE_WORKFLOW], read, repo, "main"))
+            current["head"] = {**pr["head"], "sha": "c" * 40}
+            self.assertFalse(verified_routine_dependency_update(pr, [MAST_RENOVATE_WORKFLOW], read, repo, "main"))
+            current["head"] = pr["head"]
+            current["labels"] = pr["labels"] + [{"name": "autonomy:human-hold"}]
+            self.assertFalse(verified_routine_dependency_update(pr, [MAST_RENOVATE_WORKFLOW], read, repo, "main"))
+
+
 class ExactHeadAdmissionTests(unittest.TestCase):
     @patch("autonomy_admission_check._request")
     def test_publishes_trusted_check_bound_to_pull_request_and_exact_sha(self, request):

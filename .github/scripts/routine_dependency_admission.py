@@ -211,6 +211,32 @@ def read_blob(get, repo, entry):
     return data.decode("utf-8")
 
 
+MAST_RENOVATE_WORKFLOW = ".github/workflows/security.yml"
+MAST_RENOVATE_STEP = re.compile(
+    r"(?m)^      - name: Set up Node\.js for Renovate validation\n"
+    r"        uses: actions/setup-node@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+\n"
+    r"        with:\n"
+    r"          node-version: (?P<node>[0-9]+\.[0-9]+\.[0-9]+)\n"
+    r"      - name: Prove malformed Renovate configuration fails strict validation$"
+)
+
+
+def mast_renovate_toolchain_update(before, after, get):
+    """Only the existing Renovate validation step's exact Node input may move."""
+    old, new = [list(MAST_RENOVATE_STEP.finditer(text)) for text in (before, after)]
+    if len(old) != 1 or len(new) != 1:
+        return False
+    left, right = old[0], new[0]
+    a, b = left.span("node"), right.span("node")
+    if (before[:a[0]] != after[:b[0]] or before[a[1]:] != after[b[1]:]
+            or not upgrade(left["node"], right["node"])):
+        return False
+    tag = f"v{right['node']}"
+    release = get(f"/repos/nodejs/node/releases/tags/{tag}")
+    return (release.get("tag_name") == tag and release.get("draft") is False
+            and release.get("prerelease") is False and bool(release.get("published_at")))
+
+
 def verified_routine_dependency_update(pr, paths, get, repo, default_branch):
     labels = {x["name"] for x in pr.get("labels", [])}
     head, base = pr.get("head", {}), pr.get("base", {})
@@ -228,7 +254,8 @@ def verified_routine_dependency_update(pr, paths, get, repo, default_branch):
     npm_files = {"package.json", "package-lock.json", ".node-version"}
     python = bool(python_files) and files <= python_files
     npm = files <= npm_files and name in {"AIMS", "AIMS-UI", "HIVE-UI", "MAST", "IRS"}
-    if not (python or npm):
+    mast_toolchain = name == "MAST" and files == {MAST_RENOVATE_WORKFLOW}
+    if not (python or npm or mast_toolchain):
         return False
     diff = get(f"/repos/{repo}/compare/{b}...{h}")
     changed = diff.get("files", [])
@@ -246,7 +273,12 @@ def verified_routine_dependency_update(pr, paths, get, repo, default_branch):
         return False
     def read(path, source):
         return read_blob(get, repo, source[path])
-    if python:
+    if mast_toolchain:
+        if not mast_renovate_toolchain_update(
+            read(MAST_RENOVATE_WORKFLOW, old), read(MAST_RENOVATE_WORKFLOW, new), get,
+        ):
+            return False
+    elif python:
         if any(p in files and lock not in files for p, lock in pairs.items()):
             return False
         if not all(requirements_update(read(p, old), read(p, new)) for p in files):
