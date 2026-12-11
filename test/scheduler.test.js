@@ -288,6 +288,12 @@ test("Blotato backstops fail closed without every platform's confirmed, identifi
   assert.equal(verify(undefined, { duplicatePrevented: true }).ok, false);
 });
 
+test("Blotato Wednesday production observer stops at the London cutoff", () => {
+  const job = baseJobs.find((item) => item.id === "blotato-wednesday-pm-backstop");
+  assert.deepEqual(asyncObservationBudget(job, new Date("2026-12-09T18:44:59Z")), { bounded: true, timeoutMs: 1000 });
+  assert.deepEqual(asyncObservationBudget(job, new Date("2026-12-09T18:46:00Z")), { bounded: true, timeoutMs: 0 });
+});
+
 test("Blotato scheduler rejects a terminal partial result and verifies the later exact-slot duplicate", async () => {
   const tempDir = await mkdtemp(path.join(os.tmpdir(), "mast-blotato-receipts-"));
   const sessionId = "BLT-ai-at-work-2026-12-09-pm";
@@ -312,7 +318,10 @@ test("Blotato scheduler rejects a terminal partial result and verifies the later
     const withTestOrigin = (id) => {
       const definition = baseJobs.find((job) => job.id === id);
       const url = `http://127.0.0.1:${server.address().port}${definition.targetPath}`;
-      return { ...definition, url, targetUrl: url };
+      // These loopback fixtures exercise receipts and timers, not the wall-clock
+      // London cutoff. The separate budget test below pins that cutoff explicitly.
+      const { pollUntilLocalTime: _cutoff, ...asyncStatus } = definition.asyncStatus;
+      return { ...definition, asyncStatus, url, targetUrl: url };
     };
     const first = withTestOrigin("blotato-wednesday-pm-backstop");
     const later = withTestOrigin("blotato-wednesday-pm-late-backstop");
@@ -379,14 +388,20 @@ test("Blotato observation timeout aborts a stalled status body and releases the 
     const withTestOrigin = (id) => {
       const definition = baseJobs.find((job) => job.id === id);
       const url = `http://127.0.0.1:${server.address().port}${definition.targetPath}`;
-      return { ...definition, url, targetUrl: url };
+      // These loopback fixtures exercise receipts and timers, not the wall-clock
+      // London cutoff. The separate budget test below pins that cutoff explicitly.
+      const { pollUntilLocalTime: _cutoff, ...asyncStatus } = definition.asyncStatus;
+      return { ...definition, asyncStatus, url, targetUrl: url };
     };
     const first = withTestOrigin("blotato-wednesday-pm-backstop");
     const later = withTestOrigin("blotato-wednesday-pm-late-backstop");
     const firstWindow = { at: new Date("2026-12-09T11:50:00Z"), trigger: "test" };
     const lateWindow = { at: new Date("2026-12-09T14:10:00Z"), trigger: "test" };
     const watching = runJob(first, firstWindow);
-    await stalledStatusBody;
+    await Promise.race([
+      stalledStatusBody,
+      watching.then((result) => { throw new Error(`Observer settled before the fixture could stall: ${result.reason || "unknown"}`); }),
+    ]);
     assert.equal((await runJob(later, lateWindow)).reason, "execution-lane-busy");
     const timeout = await watching;
     assert.equal(timeout.ok, false);
