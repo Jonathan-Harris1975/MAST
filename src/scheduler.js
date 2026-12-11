@@ -1027,6 +1027,14 @@ function kdpTerminalOutcome(result) {
   return Object.keys(outcome).length ? outcome : null;
 }
 
+function socialTerminalFailure(result = {}) {
+  if (result.ok || !/^(?:blotato|zernio)/.test(result.group || "")) return null;
+  const job = result.asyncJob || {};
+  const error = [job.error?.code, job.result?.errorCode, job.result?.reason, job.phase]
+    .find((value) => typeof value === "string" && /^[a-z0-9_-]{2,100}$/i.test(value));
+  return error || null;
+}
+
 export function resultSummary(result) {
   return {
     job: result.job,
@@ -1042,7 +1050,7 @@ export function resultSummary(result) {
     finishedAt: result.finishedAt,
     durationMs: result.durationMs,
     targetPath: result.targetPath,
-    errorMessage: result.errorMessage || null,
+    errorMessage: result.errorMessage || socialTerminalFailure(result) || null,
     managedPretrigger: Boolean(result.managedPretrigger),
     pretriggerStage: result.pretriggerStage || null,
     sourceJobId: result.sourceJobId || null,
@@ -1054,6 +1062,7 @@ export function resultSummary(result) {
     asyncStatus: result.asyncJob?.status || result.asyncFailure?.status || null,
     asyncId: result.asyncJob?.asyncId || result.asyncFailure?.asyncId || null,
     asyncPolicyFailures: result.asyncFailure?.responsePolicy?.failures || [],
+    ...(socialTerminalFailure(result) ? { socialFailureCode: socialTerminalFailure(result) } : {}),
     ...(result.group === "blotato-recovery" ? {
       asyncPhase: result.asyncJob?.phase || result.asyncFailure?.phase || null,
     } : {}),
@@ -1094,7 +1103,7 @@ function rememberResult(result) {
       group: result.group,
       failureStreak: streak,
       runKey: result.runKey,
-      errorMessage: result.errorMessage || `HTTP ${result.status || "failure"}`,
+      errorMessage: result.errorMessage || socialTerminalFailure(result) || `HTTP ${result.status || "failure"}`,
       lastFailedAt: result.finishedAt,
       status: "open",
     };
@@ -1389,6 +1398,7 @@ async function emitJobFailureAlert(job, result) {
       event_type: "scheduled_job_failure",
       title: `MAST job ${job.id} failed`,
       summary: result.errorMessage
+        || socialTerminalFailure(result)
         || result.responsePolicy?.failures?.[0]?.message
         || result.asyncFailure?.error
         || result.operationFailure?.status
