@@ -569,6 +569,7 @@ const zernioNewsletterPromoJobs = [
   asyncStatus: {
     responseIdField: "sessionId",
     statusPath: "/zernio/jobs/newsletter-promo/{id}",
+    pollUntilLocalTime: weekday === "friday" ? "15:15" : "16:15",
     statusField: "status",
     successStatuses: ["completed"],
     pendingStatuses: ["queued", "accepted", "running"],
@@ -577,6 +578,8 @@ const zernioNewsletterPromoJobs = [
       checks: [
         { type: "equals", path: "result.ok", value: true, message: "AI Edge promotion did not complete." },
         { type: "equals", path: "result.confirmed", value: true, message: "AI Edge promotion was not confirmed on Zernio (duplicate or dry-run check)." },
+        { type: "equals", path: "result.scheduleVerification.matchesOriginalTime", value: true,
+          message: "AI Edge promotion is missing proof of its original publish time." },
       ],
     },
   },
@@ -601,7 +604,7 @@ const zernioWeeklyEditorialJobs = [
 ].map(({ id, weekday, time, lane, path, description }) => aimsPostJob({
   id, group: "zernio-editorial",
   description,
-  schedule: { type: "weekly", days: [weekday], time, timezone: LOCAL_TIME_ZONE, catchUpMinutes: 150 },
+  schedule: { type: "weekly", days: [weekday], time, timezone: LOCAL_TIME_ZONE, catchUpMinutes: lane === "podcast-thursday-promo" ? 120 : 150 },
   targetPath: path,
   authEnv: "AIMS_API_KEY", requiredServices: ["aims"],
   body: { dryRun: false },
@@ -610,6 +613,7 @@ const zernioWeeklyEditorialJobs = [
   asyncStatus: {
     responseIdField: "sessionId",
     statusPath: `/zernio/jobs/${lane}/{id}`,
+    ...(lane === "podcast-thursday-promo" ? { pollUntilLocalTime: "18:15" } : {}),
     statusField: "status",
     successStatuses: ["completed"],
     pendingStatuses: ["queued", "running", "accepted"],
@@ -617,6 +621,12 @@ const zernioWeeklyEditorialJobs = [
     terminalResponsePolicy: { checks: [
       { type: "equals", path: "result.ok", value: true,
         message: "Standalone Zernio weekly editorial job did not pass its source and publication checks." },
+      ...(lane === "podcast-thursday-promo" ? [
+        { type: "equals", path: "result.scheduleVerification.accepted", value: true,
+          message: "Thursday promotion lacks a confirmed receipt for every account." },
+        { type: "equals", path: "result.scheduleVerification.matchesOriginalTime", value: true,
+          message: "Thursday promotion was not verified for its original publish time." },
+      ] : []),
     ] },
   },
 }));
@@ -630,7 +640,7 @@ const zernioPodcastPromoBackstop = {
   ...zernioWeeklyEditorialJobs.find(job => job.id === "zernio-thursday-podcast-promo"),
   id: "zernio-thursday-podcast-promo-backstop",
   description: "Recover a missing Thursday podcast promotion admission before its 18:30 publish slot.",
-  schedule: { type: "weekly", days: ["thursday"], time: "17:15", timezone: LOCAL_TIME_ZONE, catchUpMinutes: 60 },
+  schedule: { type: "weekly", days: ["thursday"], time: "16:45", timezone: LOCAL_TIME_ZONE, catchUpMinutes: 35 },
   pretriggerOffsets: { health: 45, preflight: 25, warmup: 10 },
 };
 
@@ -971,10 +981,11 @@ const blotatoRecoveryStatus = {
   },
 };
 const blotatoRecoveryJobs = [
-  // Both opportunities leave uptake time before the 10:30 AM publish slot.
+  // Final admission closes at 09:00. Even then 75 minutes remain before
+  // the 10:15 provider handoff cutoff for the unchanged 10:30 slot.
   ...[["07:50", WEEKDAYS_MON_TO_FRI.slice(0, 4), "blotato-weekday-am-backstop", 30],
     ["07:50", ["friday"], "blotato-friday-am-backstop", 30],
-    ["09:15", WEEKDAYS_MON_TO_FRI, "blotato-weekday-am-late-backstop", 35]]
+    ["08:35", WEEKDAYS_MON_TO_FRI, "blotato-weekday-am-late-backstop", 25]]
     .map(([time, days, id, catchUpMinutes]) => aimsPostJob({
     id,
     group: "blotato-recovery",
@@ -983,7 +994,7 @@ const blotatoRecoveryJobs = [
       timezone: LOCAL_TIME_ZONE, catchUpMinutes },
     targetPath: "/blotato/autoshorts/schedule",
     authEnv: "AIMS_API_KEY", requiredServices: ["aims"],
-    asyncStatus: blotatoRecoveryStatus,
+    asyncStatus: { ...blotatoRecoveryStatus, pollUntilLocalTime: "10:15" },
     requestRetries: 0, consumeFailureWindow: true,
   })),
   ...[
@@ -998,7 +1009,8 @@ const blotatoRecoveryJobs = [
       timezone: LOCAL_TIME_ZONE, catchUpMinutes: 50 },
     targetPath: `/blotato/shorts/${lane}/schedule`,
     authEnv: "AIMS_API_KEY", requiredServices: ["aims"],
-    asyncStatus: blotatoRecoveryStatus,
+    asyncStatus: { ...blotatoRecoveryStatus, pollUntilLocalTime: day === "friday" ? "16:15"
+      : ["wednesday", "thursday"].includes(day) ? "18:45" : "18:15" },
     requestRetries: 0, consumeFailureWindow: true,
   }))),
 ];
