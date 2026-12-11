@@ -218,7 +218,7 @@ test("Blotato first and late backstops are weekday-only, idempotent and verify t
   for (const [id, time, days] of [
     ["blotato-weekday-am-backstop", "07:50", ["monday", "tuesday", "wednesday", "thursday"]],
     ["blotato-friday-am-backstop", "07:50", ["friday"]],
-    ["blotato-weekday-am-late-backstop", "09:15", ["monday", "tuesday", "wednesday", "thursday", "friday"]],
+    ["blotato-weekday-am-late-backstop", "08:35", ["monday", "tuesday", "wednesday", "thursday", "friday"]],
   ]) {
     const am = backstops.find((job) => job.id === id);
     assert.ok(am);
@@ -249,8 +249,11 @@ test("Blotato first and late backstops are weekday-only, idempotent and verify t
     const [hour, minute] = job.schedule.time.split(":").map(Number);
     const am = job.targetPath === "/blotato/autoshorts/schedule";
     const startToAir = (am ? 10 * 60 + 30 : 16 * 60 + 30) - hour * 60 - minute;
-    assert.ok(startToAir - job.schedule.catchUpMinutes >= (am ? 40 : 90));
-    assert.equal(job.schedule.catchUpMinutes, am ? (job.id.includes("late") ? 35 : 30) : 50);
+    assert.ok(startToAir - job.schedule.catchUpMinutes >= 90);
+    assert.equal(job.asyncStatus.pollUntilLocalTime, am ? "10:15"
+      : job.schedule.days[0] === "friday" ? "16:15"
+        : ["wednesday", "thursday"].includes(job.schedule.days[0]) ? "18:45" : "18:15");
+    assert.equal(job.schedule.catchUpMinutes, am ? (job.id.includes("late") ? 25 : 30) : 50);
     assert.equal(job.authEnv, "AIMS_API_KEY");
     assert.equal(job.requestRetries, 0);
     assert.equal(job.consumeFailureWindow, true);
@@ -1037,8 +1040,8 @@ test("AI Edge promotion terminal policy matches AIMS confirmation and duplicate 
   const policy = job.asyncStatus.terminalResponsePolicy;
   const evaluate = (result) => evaluateResponsePolicy(policy, JSON.stringify({ result }));
 
-  assert.equal(evaluate({ ok: true, scheduled: true, confirmed: true, dryRun: false }).ok, true);
-  assert.equal(evaluate({ ok: true, scheduled: false, confirmed: true, duplicatePrevented: true }).ok, true,
+  assert.equal(evaluate({ ok: true, scheduled: true, confirmed: true, dryRun: false, scheduleVerification: { matchesOriginalTime: true } }).ok, true);
+  assert.equal(evaluate({ ok: true, scheduled: false, confirmed: true, duplicatePrevented: true, scheduleVerification: { matchesOriginalTime: true } }).ok, true,
     "an already-confirmed duplicate slot is successful");
   assert.equal(evaluate({ ok: true, scheduled: false, confirmed: false, duplicatePrevented: true }).ok, false,
     "an in-progress duplicate is not yet a confirmed schedule");
@@ -1113,4 +1116,13 @@ test("MAST retains a social provider failure code rather than an accepted HTTP s
     asyncJob: { error: { code: "zernio-schedule-reconciliation-required" } },
   }).socialFailureCode, "zernio-schedule-reconciliation-required");
   assert.equal(resultSummary({ group: "zernio-editorial", ok: true, asyncJob: { phase: "published" } }).socialFailureCode, undefined);
+});
+
+
+test("last Blotato AM admission closes at 09:00, with observation ending at the provider cutoff", () => {
+  const job = baseJobs.find(candidate => candidate.id === "blotato-weekday-am-late-backstop");
+  assert.equal(isTimedJobDue(job, new Date("2026-12-17T08:59:59Z")), true);
+  assert.equal(isTimedJobDue(job, new Date("2026-12-17T09:00:00Z")), false);
+  const publishedCutoff = asyncObservationBudget(job, new Date("2026-12-17T10:14:00Z"));
+  assert.deepEqual(publishedCutoff, { bounded: true, timeoutMs: 60000 });
 });
