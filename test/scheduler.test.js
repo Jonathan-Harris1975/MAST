@@ -1096,3 +1096,21 @@ test("durable recovery respects Retry-After and existing backoff", () => {
     headers: { "Retry-After": "Mon, 30 Nov 2026 10:15:00 GMT" } });
   assert.equal(retryNotBefore(dateResponse, now), deadline);
 });
+
+test("MAST retains a social provider failure code rather than an accepted HTTP status", () => {
+  const failure = resultSummary({
+    job: "blotato-friday-pm-backstop", group: "blotato-recovery", ok: false, status: 202,
+    asyncJob: {
+      status: "failed", asyncId: "exact-slot", phase: "rendered-quality-failed",
+      error: { code: "blotato-rendered-quality-rejected", message: "Do not copy detailed provider text into summary." },
+    },
+  });
+  assert.equal(failure.status, 202);
+  assert.equal(failure.asyncPhase, "rendered-quality-failed");
+  assert.equal(failure.socialFailureCode, "blotato-rendered-quality-rejected");
+  assert.equal(failure.errorMessage, "blotato-rendered-quality-rejected");
+  assert.equal(resultSummary({ group: "zernio-editorial", ok: false,
+    asyncJob: { error: { code: "zernio-schedule-reconciliation-required" } },
+  }).socialFailureCode, "zernio-schedule-reconciliation-required");
+  assert.equal(resultSummary({ group: "zernio-editorial", ok: true, asyncJob: { phase: "published" } }).socialFailureCode, undefined);
+});
