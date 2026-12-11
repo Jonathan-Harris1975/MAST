@@ -195,7 +195,7 @@ jobs:
       - name: Set up Node.js for Renovate validation
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24.22.3
+          node-version: 24.24.0
       - name: Prove malformed Renovate configuration fails strict validation
         shell: bash
         run: |
