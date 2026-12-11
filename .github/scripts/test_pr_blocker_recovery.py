@@ -945,5 +945,8 @@ class RepairOwnershipTests(unittest.TestCase):
         self.assertNotIn("admission", findings[0])
 
 
+from test_branch_pr_automation import NoopPrTests  # Included by this existing CI entry point.
+
+
 if __name__ == "__main__":
     unittest.main()
