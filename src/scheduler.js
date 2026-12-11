@@ -1075,6 +1075,10 @@ function failureReviewThresholdForJob(jobOrResult) {
   const jobId = typeof jobOrResult === "string" ? jobOrResult : (jobOrResult?.id || jobOrResult?.job);
   const job = jobs.find((item) => item.id === jobId);
   if (!job) return CONFIG.failureReviewThreshold;
+  // A failed final social backstop is actionable on the first occurrence.
+  // Waiting for a multi-day streak would hide an already-at-risk slot.
+  if ((job.group === "blotato-recovery" && job.id.includes("late-backstop"))
+    || job.id === "zernio-thursday-podcast-promo-backstop" || job.group === "zernio-newsletter") return 1;
   if (job.group === "audits" || ["monthly", "nth-weekday-monthly"].includes(job.schedule?.type)) return 1;
   return CONFIG.failureReviewThreshold;
 }
