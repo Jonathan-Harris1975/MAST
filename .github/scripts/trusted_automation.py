@@ -865,7 +865,12 @@ def reconcile_pr(pr: dict[str, Any]) -> None:
         return
 
     if kind in {"kilo", "cto", "branch-pr", "renovate", "codex"}:
-        if require_operator_risk_approval(pr, pr_files(int(pr["number"])), kind):
+        number = int(pr["number"])
+        changed_paths = pr_files(number)
+        if kind == "branch-pr" and not changed_paths:
+            log(f"PR #{number} has no changed files; withholding managed branch admission.")
+            return
+        if require_operator_risk_approval(pr, changed_paths, kind):
             return
 
     if kind == "kilo":
