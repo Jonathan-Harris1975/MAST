@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { baseJobs } from "../src/jobs.js";
 import { isTimedJobDue } from "../src/scheduler.js";
+import { evaluateResponsePolicy } from "../src/response-policy.js";
 
 test("MAST schedules independent Monday mini-series and Thursday podcast promotion", () => {
   for (const [id, day, time, path, lane] of [
@@ -23,7 +24,7 @@ test("MAST schedules independent Monday mini-series and Thursday podcast promoti
     assert.equal(job.asyncStatus.terminalResponsePolicy.checks[0].value, true);
     assert.equal(job.requestRetries, 0);
     assert.equal(job.consumeFailureWindow, true);
-    assert.equal(job.schedule.catchUpMinutes, 150);
+    assert.equal(job.schedule.catchUpMinutes, day === "thursday" ? 120 : 150);
   }
   const mini = baseJobs.find(x => x.id === "zernio-weekly-mini-series");
   const promo = baseJobs.find(x => x.id === "zernio-thursday-podcast-promo");
@@ -35,7 +36,7 @@ test("MAST schedules independent Monday mini-series and Thursday podcast promoti
   const backstop = baseJobs.find(x => x.id === "zernio-thursday-podcast-promo-backstop");
   assert.ok(backstop);
   assert.deepEqual(backstop.schedule, {
-    type: "weekly", days: ["thursday"], time: "17:15", timezone: "Europe/London", catchUpMinutes: 60,
+    type: "weekly", days: ["thursday"], time: "16:45", timezone: "Europe/London", catchUpMinutes: 35,
   });
   assert.deepEqual(backstop.pretriggerOffsets, { health: 45, preflight: 25, warmup: 10 });
   assert.equal(backstop.executionLane, "aims-heavy");
@@ -44,9 +45,12 @@ test("MAST schedules independent Monday mini-series and Thursday podcast promoti
   assert.equal(backstop.asyncStatus.statusPath, promo.asyncStatus.statusPath);
   assert.equal(backstop.requestRetries, 0);
   assert.equal(backstop.consumeFailureWindow, true);
-  assert.equal(isTimedJobDue(backstop, new Date("2026-11-19T17:15:00Z")), true);
-  assert.equal(isTimedJobDue(backstop, new Date("2026-11-19T17:04:00Z")), false);
-  assert.equal(isTimedJobDue(backstop, new Date("2026-11-18T17:15:00Z")), false);
+  assert.equal(backstop.asyncStatus.pollUntilLocalTime, "18:15");
+  assert.equal(isTimedJobDue(backstop, new Date("2026-11-19T17:19:59Z")), true);
+  assert.equal(isTimedJobDue(backstop, new Date("2026-11-19T17:20:00Z")), false);
+  assert.equal(isTimedJobDue(backstop, new Date("2026-11-19T16:45:00Z")), true);
+  assert.equal(isTimedJobDue(backstop, new Date("2026-11-19T16:44:00Z")), false);
+  assert.equal(isTimedJobDue(backstop, new Date("2026-11-18T16:45:00Z")), false);
 });
 
 test("Mast does not double-schedule Friday or unrelated daily Zernio content", () => {
@@ -65,6 +69,20 @@ test("Mast does not double-schedule Friday or unrelated daily Zernio content", (
       job.schedule.days?.includes(day)).length, 1);
   }
   assert.equal(baseJobs.filter(job => job.executionLane === "aims-heavy" &&
-    job.schedule?.type === "weekly" && job.schedule?.time === "17:15" &&
+    job.schedule?.type === "weekly" && job.schedule?.time === "16:45" &&
     job.schedule.days?.includes("thursday")).length, 1);
+});
+
+
+test("Thursday and newsletter late receipts do not count as successful recovery", () => {
+  for (const id of ["zernio-thursday-podcast-promo-backstop", "zernio-newsletter-promo-friday"]) {
+    const job = baseJobs.find(candidate => candidate.id === id);
+    const policy = job.asyncStatus.terminalResponsePolicy;
+    const outcome = (matchesOriginalTime) => evaluateResponsePolicy(policy, JSON.stringify({
+      result: { ok: true, confirmed: true, scheduleVerification: { accepted: true, matchesOriginalTime } },
+    }));
+    assert.equal(outcome(true).ok, true);
+    assert.equal(outcome(false).ok, false);
+    assert.equal(outcome(undefined).ok, false);
+  }
 });
