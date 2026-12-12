@@ -36,10 +36,17 @@ class MastRenovateToolchainTests(unittest.TestCase):
     def test_exact_historical_minor_update_is_routine(self):
         self.assertTrue(self.update(self.old, self.new, self.published))
 
+    def test_published_major_update_is_routine(self):
+        major = self.old.replace("24.22.3", "25.0.0")
+        def published(path):
+            self.assertEqual(path, "/repos/nodejs/node/releases/tags/v25.0.0")
+            return {"tag_name": "v25.0.0", "draft": False, "prerelease": False,
+                    "published_at": "2026-12-09T08:56:39Z"}
+        self.assertTrue(self.update(self.old, major, published))
+
     def test_other_workflow_changes_and_unsafe_versions_are_not_routine(self):
         for changed in (
             self.old,
-            self.old.replace("24.22.3", "25.0.0"),
             self.old.replace("24.22.3", "24.21.0"),
             self.old.replace("24.22.3", "24"),
             self.old.replace("24.22.3", "24.24.0-rc.1"),
