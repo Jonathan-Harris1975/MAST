@@ -100,6 +100,7 @@ class RepairRetirementTests(unittest.TestCase):
 
 class ManagedBranchOwnershipTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(automation, "set_admission_check"))
         self.sha = "c" * 40
         self.pr = {
             "number": 22,
