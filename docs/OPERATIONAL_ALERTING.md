@@ -37,6 +37,14 @@ OPS_ALERT_TIMEOUT_MS=8000
 
 The Koyeb deployment-watch workflow runs after a successful MAST CI workflow on `main`. Configure the GitHub `Koyeb` environment secret `KOYEB_TOKEN`, environment variable `KOYEB_SERVICE` (the MAST service UUID), and optional environment secrets `OPS_ALERT_WEBHOOK_URL` and `OPS_ALERT_WEBHOOK_TOKEN`. The watcher polls the paid production Worker deployment and emits a redacted HIVE event on failure, unhealthy state, sustained degradation or timeout.
 
+The existing Worker/API smoke reads the authenticated loopback `/jobs` endpoint
+after confirming the deployed Git revision. Its retained `worker-api-smoke.log`
+includes a `mast.acceptance_schedule.observed` receipt with the effective weekday,
+Friday podcast, weekend newsletter and Thursday promotion schedules. This records
+runtime overrides rather than assuming repository defaults. Only job identity and
+schedule fields are emitted; credentials, URLs and job payloads are omitted. The
+probe is read-only and does not execute a scheduled job.
+
 `KOYEB_TOKEN` and `KOYEB_SERVICE` are mandatory for automatic production verification. Missing either fails the job with only the missing variable name exposed. After the deployment watch passes, the workflow executes the smoke command inside the Koyeb Worker. The command checks `KOYEB_GIT_SHA` and reads `RMS_API_KEY` and `HIVE_ADMIN_BEARER_TOKEN` from the Worker's Koyeb environment; those keys are not copied to GitHub. Missing keys or a mismatched SHA fails the smoke. HIVE's authenticated repository-health endpoint must report MAST's fresh R2 heartbeat, and HIVE must be configured to wake RAMS through Koyeb. The green production attestation covers Worker/API integration and is retained with its smoke log for 90 days. HIVE-UI's separate deployed-integration workflow covers login and handoff with its own access key. The MAST smoke does not execute an internal MAST job. Alert delivery remains non-blocking and cannot replace or weaken those gates.
 
 Run `node --test test/deployment-workflow-contract.test.js` for deterministic checks. On failure, correct the named Actions configuration, confirm the Koyeb service/token scope and expected SHA, then rerun the post-CI watcher; never infer deployment success from an alert or dispatch alone.
