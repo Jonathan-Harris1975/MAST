@@ -109,6 +109,7 @@ class MastRenovateToolchainTests(unittest.TestCase):
 
 
 class ExactHeadAdmissionTests(unittest.TestCase):
+    @patch.dict(os.environ, {"REPO": "Jonathan-Harris1975/MAST"})
     @patch("autonomy_admission_check._request")
     def test_publishes_trusted_check_bound_to_pull_request_and_exact_sha(self, request):
         request.side_effect = [{"check_runs": []}, {"id": 1}, [], {}]
@@ -118,7 +119,7 @@ class ExactHeadAdmissionTests(unittest.TestCase):
 
         method, path, payload = request.call_args_list[1].args
         self.assertEqual(method, "POST")
-        self.assertEqual(path, f"/repos/{native_merge.REPO}/check-runs")
+        self.assertEqual(path, "/repos/Jonathan-Harris1975/MAST/check-runs")
         self.assertEqual(payload["head_sha"], sha)
         self.assertEqual(payload["external_id"], f"trusted-autonomy-admission:22:{sha}")
         self.assertEqual(payload["name"], "Trusted autonomy admission")
