@@ -9,6 +9,42 @@ const DEFAULT_RETRY_DELAY_MS = 5_000;
 let readOnlyRequests = true;
 let allowSessionExchange = false;
 
+const ACCEPTANCE_SCHEDULE_IDS = [
+  ...['monday', 'tuesday', 'wednesday', 'thursday', 'friday'].map(day => `operation-${day}-am`),
+  'operation-friday-pm', 'newsletter-ai-edge-saturday-send',
+  'newsletter-ai-edge-sunday-send', 'zernio-thursday-podcast-promo',
+];
+
+async function readAcceptanceSchedule(expectedSha) {
+  const port = String(process.env.PORT || '8000');
+  if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
+    throw new Error('MAST loopback port is invalid');
+  }
+  const { body } = await requestJson(new URL(`http://127.0.0.1:${port}/jobs`), {
+    headers: { accept: 'application/json', ...bearer(required('CRON_ADMIN_TOKEN')) },
+  });
+  if (body?.ok !== true || body?.service !== 'MAST' || !Array.isArray(body.jobs)) {
+    throw new Error('MAST effective schedule evidence is unavailable');
+  }
+  const schedules = ACCEPTANCE_SCHEDULE_IDS.map(id => {
+    const matches = body.jobs.filter(job => job?.id === id);
+    const schedule = matches[0]?.schedule;
+    if (matches.length !== 1 || schedule?.type !== 'weekly'
+      || !/^([01]\d|2[0-3]):[0-5]\d$/.test(schedule.time || '')
+      || typeof schedule.timezone !== 'string' || schedule.timezone.length > 64
+      || !Array.isArray(schedule.days) || !schedule.days.length
+      || schedule.days.some(day => !['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'].includes(day))) {
+      throw new Error('MAST effective schedule evidence is incomplete');
+    }
+    new Intl.DateTimeFormat('en-GB', { timeZone: schedule.timezone });
+    return { id, schedule: { type: schedule.type, time: schedule.time,
+      timezone: schedule.timezone, days: schedule.days } };
+  });
+  console.log(JSON.stringify({ event: 'mast.acceptance_schedule.observed',
+    observed_at: new Date().toISOString(), revision: expectedSha,
+    source: 'authenticated_runtime_jobs', schedules }));
+}
+
 function required(name) {
   const value = String(process.env[name] || '').trim();
   if (!value) throw new Error(`${name} is required`);
@@ -227,6 +263,7 @@ async function main() {
     if (!/^[a-f0-9]{40}$/i.test(expectedSha) || deployedSha.toLowerCase() !== expectedSha.toLowerCase()) {
       throw new Error('The selected Koyeb Worker is not running the expected MAST Git SHA');
     }
+    await readAcceptanceSchedule(expectedSha);
   }
   const aimsApiBase = configuredBaseUrl('AIMS_BASE_URL', aimsBaseUrl());
   const ramsBase = configuredBaseUrl('RAMS_BASE_URL', 'https://static-helaina-jonathanharris-6df5d241.koyeb.app');

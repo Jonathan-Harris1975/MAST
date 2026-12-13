@@ -36,10 +36,24 @@ async function runSmoke(env, args = []) {
   });
 }
 
-async function exerciseSmoke({ heartbeatSource = 'r2_s3', heartbeatAgeSeconds = 3, recentFailures = 0, mastStatus = 'healthy', mastOperationalDetail = '', wakeStatus = 'ready', workerMode = false, deployedSha = 'a'.repeat(40), hiveToken = 'test-hive-token', ramsBusyResponses = 0, productionState = 'GREEN', releaseDecision = 'ALLOW', productionManagerBody = null, productionManagerBodies = null, skipProductionManager = false, runtimeReadinessStatus = 200, runtimeReadinessBody = null, ramsConflictBody = null, productionManagerDelayMs = 0, smokeTimeoutMs = 3000 } = {}) {
+async function exerciseSmoke({ heartbeatSource = 'r2_s3', heartbeatAgeSeconds = 3, recentFailures = 0, mastStatus = 'healthy', mastOperationalDetail = '', wakeStatus = 'ready', workerMode = false, deployedSha = 'a'.repeat(40), hiveToken = 'test-hive-token', ramsBusyResponses = 0, productionState = 'GREEN', releaseDecision = 'ALLOW', productionManagerBody = null, productionManagerBodies = null, skipProductionManager = false, runtimeReadinessStatus = 200, runtimeReadinessBody = null, ramsConflictBody = null, productionManagerDelayMs = 0, smokeTimeoutMs = 3000, scheduleClock = '04:00', jobsStatus = 200 } = {}) {
   let aimsBase = '';
   let productionManagerRequests = 0;
   let mutationRequests = 0;
+  let scheduleRequests = 0;
+
+  const mast = await listen((req, res) => {
+    if (req.method !== 'GET') mutationRequests += 1;
+    if (req.method !== 'GET' || req.url !== '/jobs') return send(res, 404, {});
+    scheduleRequests += 1;
+    if (req.headers.authorization !== 'Bearer test-mast-token') return send(res, 401, {});
+    const ids = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'].map(day => `operation-${day}-am`);
+    ids.push('operation-friday-pm', 'newsletter-ai-edge-saturday-send',
+      'newsletter-ai-edge-sunday-send', 'zernio-thursday-podcast-promo');
+    return send(res, jobsStatus, { ok: true, service: 'MAST', private: 'private-body-sentinel',
+      jobs: ids.map(id => ({ id, authEnv: 'private-auth-name', targetUrl: 'private-target',
+        schedule: { type: 'weekly', days: ['monday'], time: scheduleClock, timezone: 'Europe/London' } })) });
+  });
 
   let ramsBusyRemaining = ramsBusyResponses;
   const rams = await listen((req, res) => {
@@ -138,12 +152,15 @@ async function exerciseSmoke({ heartbeatSource = 'r2_s3', heartbeatAgeSeconds = 
       HIVE_ADMIN_BEARER_TOKEN: hiveToken,
       HIVE_UI_ACCESS_KEY: workerMode ? '' : 'test-ui-key',
       KOYEB_GIT_SHA: deployedSha,
+      PORT: new URL(mast.base).port,
+      CRON_ADMIN_TOKEN: 'test-mast-token',
     }, workerMode ? ['--worker', 'a'.repeat(40), ...(skipProductionManager ? ['--skip-production-manager'] : [])] : ['--functional-probes']);
     result.productionManagerRequests = productionManagerRequests;
     result.mutationRequests = mutationRequests;
+    result.scheduleRequests = scheduleRequests;
     return result;
   } finally {
-    await Promise.all([rams.close(), hive.close(), aims.close()]);
+    await Promise.all([rams.close(), hive.close(), aims.close(), mast.close()]);
   }
 }
 
@@ -227,6 +244,27 @@ test('Koyeb Worker runs the API checks with Koyeb-resident credentials and no UI
   assert.equal(result.mutationRequests, 0);
   assert.doesNotMatch(result.stdout, /ok 9 - HIVE-UI/);
   assert.match(result.stdout, /MAST Worker\/API smoke passed/);
+});
+
+test('Worker records the actual authenticated schedule override without private job payloads', async () => {
+  const result = await exerciseSmoke({ workerMode: true, scheduleClock: '05:45' });
+  assert.equal(result.code, 0, result.stderr || result.stdout);
+  const receipt = JSON.parse(result.stdout.split('\n').find(line => line.startsWith('{"event":"mast.acceptance_schedule.observed"')));
+  assert.equal(receipt.source, 'authenticated_runtime_jobs');
+  assert.equal(receipt.revision, 'a'.repeat(40));
+  assert.equal(receipt.schedules.length, 9);
+  assert.ok(receipt.schedules.every(job => job.schedule.time === '05:45'));
+  assert.equal(result.scheduleRequests, 1);
+  assert.equal(result.mutationRequests, 0);
+  assert.doesNotMatch(result.stdout + result.stderr, /private-body-sentinel|private-auth-name|private-target|test-mast-token/);
+});
+
+test('Worker cannot claim observed schedules after an unauthorised response', async () => {
+  const result = await exerciseSmoke({ workerMode: true, jobsStatus: 401 });
+  assert.equal(result.code, 1);
+  assert.equal(result.scheduleRequests, 1);
+  assert.doesNotMatch(result.stdout, /mast.acceptance_schedule.observed/);
+  assert.doesNotMatch(result.stderr, /private-body-sentinel/);
 });
 
 test('Worker smoke rejects an instance with a different or missing deployment SHA', async () => {
