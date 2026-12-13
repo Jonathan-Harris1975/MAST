@@ -71,6 +71,27 @@ class MaintenanceEvidenceTests(unittest.TestCase):
         collect_maintenance_operations(record, read=lambda _: {})
         self.assertFalse(record["maintenance_collection"]["complete"])
 
+    def test_exact_head_owner_decision_is_recorded_without_claiming_repair(self):
+        now, pr, checks, record = self.fixture()
+        value = operation_event(pr, checks, record, observed_at=now, source={})
+        value["classification"]["eligibility"] = "required_owner"
+        stale = {"user": {"login": "Jonathan-Harris1975"},
+                 "body": f"/risk-approve {'d' * 40}", "created_at": now,
+                 "html_url": "https://github.com/Jonathan-Harris1975/HIVE/pull/42#issuecomment-stale"}
+        exact = {"user": {"login": "Jonathan-Harris1975"},
+                 "body": f"/risk-approve {value['head_sha']}", "created_at": now,
+                 "html_url": "https://github.com/Jonathan-Harris1975/HIVE/pull/42#issuecomment-exact"}
+        before_id = value["event_id"]
+
+        collect_operation_attribution(pr, lambda _: [stale, exact], value)
+
+        self.assertEqual([item["kind"] for item in value["interventions"]], ["required_owner_decision"])
+        self.assertEqual(value["interventions"][0]["actor"], "Jonathan-Harris1975")
+        self.assertEqual(value["interventions"][0]["evidence_url"], exact["html_url"])
+        self.assertEqual(value["attribution"]["mode"], "unknown")
+        self.assertNotEqual(value["event_id"], before_id)
+
+
     def test_origin_requires_matching_real_run_and_manual_repair_is_attributed(self):
         now, pr, checks, record = self.fixture()
         pr["head"]["ref"] = "repair/current"
