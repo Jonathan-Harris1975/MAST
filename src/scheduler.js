@@ -47,6 +47,7 @@ const SERVICE_LIFECYCLE_CONFIG = {
 
 const DEFAULT_STATE = {
   version: 2,
+  revision: null,
   startedAt: null,
   lastTickAt: null,
   lastRunKeys: {},
@@ -75,6 +76,11 @@ export function booleanEnv(name, fallback) {
 function cleanEnv(name) {
   const value = String(process.env[name] || "").trim();
   return /^\{\{\s*secret\.[^}]+\}\}$/i.test(value) ? "" : value;
+}
+
+export function resolveDeployedRevision(value = cleanEnv("KOYEB_GIT_SHA")) {
+  const revision = String(value || "").trim();
+  return /^[0-9a-f]{40}$/i.test(revision) ? revision.toLowerCase() : null;
 }
 
 const requestedStateBackend = String(process.env.MAST_STATE_BACKEND || "auto").trim().toLowerCase();
@@ -1879,6 +1885,10 @@ export async function runDueJobs({ at = new Date(), trigger = "scheduled-tick" }
   state.metrics.lastTickLagMs = lagMs;
   if (lagMs > expectedMs) state.metrics.delayedTicks += 1;
   state.lastTickAt = new Date(nowMs).toISOString();
+  // Koyeb injects the exact source commit for the running Worker. Keep it next
+  // to the durable heartbeat so observers can bind a schedule result to the
+  // deployed release instead of inferring from repository main.
+  state.revision = resolveDeployedRevision();
   state.operator = await loadOperatorControl();
 
   // The R2 operator-control object is reserved for MAST's own maintenance/scheduler
