@@ -375,6 +375,34 @@ const commsHubMonthlyHousekeeping = aimsPostJob({
   },
 });
 
+const commsHubWeeklyIntelligenceReflection = aimsPostJob({
+  id: "comms-hub-weekly-intelligence-reflection",
+  group: "comms-maintenance",
+  description: "Run AIMS daily housekeeping weekly so its leased, idempotent intelligence reflection stage can produce the weekly report.",
+  schedule: { type: "weekly", days: ["sunday"], time: "06:00", timezone: LOCAL_TIME_ZONE, catchUpMinutes: 720 },
+  pretriggerOffsets: { health: 60, preflight: 30, warmup: 10 },
+  targetPath: "/comms-hub/maintenance/daily",
+  authEnv: "AIMS_API_KEY",
+  requiredServices: ["aims"],
+  body: { dryRun: false },
+  requestRetries: 0,
+  consumeFailureWindow: true,
+  responsePolicy: {
+    checks: [
+      { type: "equals", path: "ok", value: true, message: "AIMS daily Comms Hub housekeeping did not complete." },
+      { type: "equals", path: "runType", value: "daily", message: "AIMS returned the wrong Comms Hub housekeeping run type." },
+      {
+        type: "arrayKeySetEquals",
+        path: "stages",
+        key: "name",
+        values: ["retention_policy_health", "database_janitor", "intelligence_attribution_expiry", "weekly_intelligence_reflection", "telemetry"],
+        message: "The daily Comms Hub response omitted a required housekeeping stage.",
+      },
+      { type: "arrayEveryEquals", path: "stages", key: "ok", value: true, message: "At least one daily Comms Hub housekeeping stage failed." },
+    ],
+  },
+});
+
 const commsHubWeeklyQuarantineReview = aimsPostJob({
   id: "comms-hub-weekly-quarantine-review",
   group: "comms-maintenance",
@@ -1597,6 +1625,7 @@ export const baseJobs = [
   storageHousekeepingWeekly,
   oneComMailboxCleanup,
   commsHubMonthlyHousekeeping,
+  commsHubWeeklyIntelligenceReflection,
   commsHubWeeklyQuarantineReview,
   commsHubWeeklyQuarantineTidy,
   podcastRun,
