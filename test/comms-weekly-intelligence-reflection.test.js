@@ -6,8 +6,9 @@ test("weekly intelligence reflection reuses the AIMS daily housekeeping lane", (
   const matches = baseJobs.filter((job) => job.id === "comms-hub-weekly-intelligence-reflection");
   assert.equal(matches.length, 1);
   const job = matches[0];
-  assert.deepEqual(job.schedule, { type: "weekly", days: ["sunday"], time: "06:00", timezone: "Europe/London", catchUpMinutes: 720 });
-  assert.equal(job.targetPath, "/comms-hub/maintenance/daily");
+  assert.deepEqual(job.schedule, { type: "weekly", days: ["monday"], time: "06:00", timezone: "Europe/London", catchUpMinutes: 720 });
+  assert.equal(job.targetPath, "/comms-hub/maintenance/run");
+  assert.deepEqual(job.body, { runType: "daily", dryRun: false });
   assert.equal(job.authEnv, "AIMS_API_KEY");
   assert.deepEqual(job.requiredServices, ["aims"]);
   assert.equal(job.nonBlocking, false);
