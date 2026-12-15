@@ -205,3 +205,8 @@ an ambiguous remote publish.
 ## Ecosystem integration and evidence
 
 The eight governed repositories are [HIVE](https://github.com/Jonathan-Harris1975/HIVE), [HIVE-UI](https://github.com/Jonathan-Harris1975/HIVE-UI), [AIMS](https://github.com/Jonathan-Harris1975/AIMS), [AIMS-UI](https://github.com/Jonathan-Harris1975/AIMS-UI), [MAST](https://github.com/Jonathan-Harris1975/MAST), [RAMS](https://github.com/Jonathan-Harris1975/RAMS), [IRS](https://github.com/Jonathan-Harris1975/IRS) and the [public website](https://github.com/Jonathan-Harris1975/jonathan-harris-website). MAST owns schedules; AIMS owns content and communications execution; HIVE and HIVE-UI provide governed intelligence and operator visibility; RAMS performs bounded remediation; IRS and the website own public delivery boundaries. Keep this README aligned with changes to those contracts. A merged change, a healthy HTTP process and verified live functional acceptance are separate evidence; preserve exact-SHA CI and deployment receipts and never report unverified provider delivery as success.
+
+
+### Comms Hub intelligence reflection
+
+MAST invokes AIMS `POST /comms-hub/maintenance/daily` once each Sunday at 06:00 Europe/London. This reuses AIMS's existing leased housekeeping run and weekly idempotency key; MAST adds no second reflection scheduler. The response policy checks that every daily stage, including `weekly_intelligence_reflection`, completed. AIMS skips report storage while intelligence ledger capture is disabled.
