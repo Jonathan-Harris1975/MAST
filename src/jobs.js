@@ -379,12 +379,13 @@ const commsHubWeeklyIntelligenceReflection = aimsPostJob({
   id: "comms-hub-weekly-intelligence-reflection",
   group: "comms-maintenance",
   description: "Run AIMS daily housekeeping weekly so its leased, idempotent intelligence reflection stage can produce the weekly report.",
-  schedule: { type: "weekly", days: ["sunday"], time: "06:00", timezone: LOCAL_TIME_ZONE, catchUpMinutes: 720 },
+  // Monday runs after the preceding Monday-to-Sunday reporting window has closed.
+  schedule: { type: "weekly", days: ["monday"], time: "06:00", timezone: LOCAL_TIME_ZONE, catchUpMinutes: 720 },
   pretriggerOffsets: { health: 60, preflight: 30, warmup: 10 },
-  targetPath: "/comms-hub/maintenance/daily",
+  targetPath: "/comms-hub/maintenance/run",
   authEnv: "AIMS_API_KEY",
   requiredServices: ["aims"],
-  body: { dryRun: false },
+  body: { runType: "daily", dryRun: false },
   requestRetries: 0,
   consumeFailureWindow: true,
   responsePolicy: {
