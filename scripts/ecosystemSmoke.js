@@ -150,6 +150,8 @@ async function waitForWake(url, options = {}) {
 function mastHealthDiagnostics(mast) {
   const operational = mast?.operational && typeof mast.operational === 'object' ? mast.operational : {};
   const payload = operational.payload && typeof operational.payload === 'object' ? operational.payload : {};
+  const recentJobs = Array.isArray(payload.recent_jobs) ? payload.recent_jobs : [];
+  const failedJobs = recentJobs.filter((item) => item && typeof item === 'object' && item.ok === false);
   const boundedText = (value, limit = 180) => typeof value === 'string' ? value.slice(0, limit) : null;
   return JSON.stringify({
     category: boundedText(mast?.category, 40),
@@ -165,6 +167,13 @@ function mastHealthDiagnostics(mast) {
     recent_failures: Number.isSafeInteger(payload.recent_failures) ? payload.recent_failures : null,
     latest_result_ok: typeof payload.latest_result_ok === 'boolean' ? payload.latest_result_ok : null,
     latest_result_finished_at: boundedText(payload.latest_result_finished_at, 40),
+    recent_failed_jobs: failedJobs.slice(0, 10).map((item) => ({
+      job: boundedText(item.job, 120),
+      group: boundedText(item.group, 60),
+      finished_at: boundedText(item.finished_at, 40),
+      operation_status: boundedText(item.operation_status, 60),
+    })),
+    recent_failed_jobs_omitted_count: Math.max(0, failedJobs.length - 10),
   });
 }
 
@@ -198,6 +207,12 @@ function productionManagerDiagnostics(body) {
       runtime_state: text(repo.runtime_state, 40),
       health_status: text(repo.health_status, 60),
       readiness_status: text(repo.readiness_status, 60),
+      detail: text(repo.detail, 180),
+      readiness: repo.readiness && typeof repo.readiness === 'object' ? {
+        status: text(repo.readiness.status, 40),
+        http_status: Number.isSafeInteger(repo.readiness.http_status) ? repo.readiness.http_status : undefined,
+        detail: text(repo.readiness.detail, 180),
+      } : undefined,
       required_workflows: workflows,
       omitted_workflow_count: Math.max(0, failedWorkflowEntries.length - 12),
       deployment: {
@@ -298,7 +313,7 @@ async function main() {
   'MAST Worker heartbeat is missing or stale');
   console.log('ok 2 - MAST Worker R2 heartbeat via HIVE');
   if (Number(heartbeat?.recent_failures || 0) > 0) {
-    console.log(`note - MAST recorded ${heartbeat.recent_failures} failed job(s) in its recent history; review durable results`);
+    console.log(`note - MAST recorded ${heartbeat.recent_failures} failed job(s) in its recent history; evidence=${mastHealthDiagnostics(mast)}`);
   }
 
   if (functionalProbes) {
