@@ -90,7 +90,6 @@ async function exerciseSmoke({ heartbeatSource = 'r2_s3', heartbeatAgeSeconds = 
           heartbeat_age_seconds: heartbeatAgeSeconds, healthy_max_age_seconds: 90,
           recent_failures: recentFailures,
           recent_jobs: recentJobs,
-          recent_jobs: recentJobs,
         } },
       }] });
     }
@@ -231,7 +230,6 @@ test('historical job failures are reported while live Worker and API checks cont
   assert.equal(result.code, 0, result.stderr || result.stdout);
   assert.match(result.stdout, /MAST recorded 2 failed job\(s\) in its recent history/);
   assert.match(result.stdout, /recent_failed_jobs.*newsletter-ai-edge-sunday-send/);
-  assert.match(result.stdout, /recent_failed_jobs.*newsletter-ai-edge-sunday-send/);
 });
 
 
@@ -342,6 +340,8 @@ test('Production Manager failure reports bounded per-repository gate evidence wi
   assert.match(result.stderr, /repository_id\":\"RAMS/);
   assert.match(result.stderr, /Security and repository quality/);
   assert.match(result.stderr, /\"status\":\"missing/);
+  assert.match(result.stderr, /"detail":"Liveness probe returned HTTP 404/);
+  assert.match(result.stderr, /"readiness":\{"status":"ready","http_status":200,"detail":"Probe returned a successful response\."\}/);
   assert.doesNotMatch(result.stderr, /must-not-be-printed|unfiltered diagnostic/);
 });
 
