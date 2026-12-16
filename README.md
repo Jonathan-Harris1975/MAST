@@ -209,4 +209,4 @@ The eight governed repositories are [HIVE](https://github.com/Jonathan-Harris197
 
 ### Comms Hub intelligence reflection
 
-MAST invokes AIMS `POST /comms-hub/maintenance/daily` once each Sunday at 06:00 Europe/London. This reuses AIMS's existing leased housekeeping run and weekly idempotency key; MAST adds no second reflection scheduler. The response policy checks that every daily stage, including `weekly_intelligence_reflection`, completed. AIMS skips report storage while intelligence ledger capture is disabled.
+MAST invokes AIMS `POST /comms-hub/maintenance/run` once each Monday at 06:00 Europe/London. This reuses AIMS's existing leased housekeeping run and weekly idempotency key; MAST adds no second reflection scheduler. The response policy checks that every daily stage, including `weekly_intelligence_reflection`, completed. AIMS skips report storage while intelligence ledger capture is disabled.
