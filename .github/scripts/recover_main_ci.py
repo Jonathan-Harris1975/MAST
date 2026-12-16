@@ -18,6 +18,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import time
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -61,6 +62,17 @@ class RecoveryHold(RuntimeError):
     """The available evidence does not authorise another dispatch."""
 
 
+ARTIFACT_READ_ATTEMPTS = 4
+ARTIFACT_READ_RETRY_STATUSES = {404, 429, 500, 502, 503, 504}
+
+
+def is_artifact_metadata_read(method, path):
+    return method == "GET" and re.fullmatch(
+        r"/repos/[^/]+/[^/]+/actions/artifacts/\d+",
+        urllib.parse.urlsplit(path).path,
+    ) is not None
+
+
 def api(method, path, payload=None):
     data = None if payload is None else json.dumps(payload).encode()
     request = urllib.request.Request("https://api.github.com" + path, data=data, method=method)
@@ -69,11 +81,22 @@ def api(method, path, payload=None):
     request.add_header("X-GitHub-Api-Version", "2022-11-28")
     if data is not None:
         request.add_header("Content-Type", "application/json")
-    with urllib.request.build_opener(NoRedirect).open(request, timeout=20) as response:
-        raw = response.read(2_000_001)
-        if len(raw) > 2_000_000:
-            raise RecoveryHold("GitHub response exceeds the bounded evidence limit")
-        return json.loads(raw) if raw else None
+
+    # The artifact upload action can finish just before its metadata is visible
+    # through the GitHub API. Retry only this bounded, read-only lookup. Never
+    # retry POST, workflow dispatch, or any provider-facing operation here.
+    attempts = ARTIFACT_READ_ATTEMPTS if is_artifact_metadata_read(method, path) else 1
+    for attempt in range(attempts):
+        try:
+            with urllib.request.build_opener(NoRedirect).open(request, timeout=20) as response:
+                raw = response.read(2_000_001)
+                if len(raw) > 2_000_000:
+                    raise RecoveryHold("GitHub response exceeds the bounded evidence limit")
+                return json.loads(raw) if raw else None
+        except urllib.error.HTTPError as exc:
+            if exc.code not in ARTIFACT_READ_RETRY_STATUSES or attempt + 1 >= attempts:
+                raise
+            time.sleep(min(0.5 * (2 ** attempt), 2.0))
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):

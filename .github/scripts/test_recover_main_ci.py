@@ -68,6 +68,52 @@ class Github:
         raise AssertionError("Unexpected fixture endpoint: " + path)
 
 
+class ArtifactReadRetryTests(unittest.TestCase):
+    def test_artifact_metadata_get_retries_transient_not_found(self):
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def read(self, _limit): return b'{"id":5}'
+
+        opener = Mock()
+        opener.open.side_effect = [
+            urllib.error.HTTPError("https://api.github.com/artifact", 404, "Not Found", {}, None),
+            Response(),
+        ]
+        token_patch = patch.object(recovery, "TOKEN", "fixture")
+        opener_patch = patch.object(recovery.urllib.request, "build_opener", return_value=opener)
+        sleep_patch = patch.object(recovery.time, "sleep")
+        with token_patch, opener_patch, sleep_patch as sleep:
+            result = recovery.api("GET", "/repos/Jonathan-Harris1975/MAST/actions/artifacts/5")
+        self.assertEqual(result, {"id": 5})
+        self.assertEqual(opener.open.call_count, 2)
+        sleep.assert_called_once_with(0.5)
+
+    def test_artifact_metadata_get_stops_after_bounded_transient_failures(self):
+        opener = Mock()
+        opener.open.side_effect = urllib.error.HTTPError("https://api.github.com/artifact", 404, "Not Found", {}, None)
+        token_patch = patch.object(recovery, "TOKEN", "fixture")
+        opener_patch = patch.object(recovery.urllib.request, "build_opener", return_value=opener)
+        sleep_patch = patch.object(recovery.time, "sleep")
+        with token_patch, opener_patch, sleep_patch as sleep:
+            with self.assertRaises(urllib.error.HTTPError):
+                recovery.api("GET", "/repos/Jonathan-Harris1975/MAST/actions/artifacts/5")
+        self.assertEqual(opener.open.call_count, recovery.ARTIFACT_READ_ATTEMPTS)
+        self.assertEqual(sleep.call_count, recovery.ARTIFACT_READ_ATTEMPTS - 1)
+
+    def test_artifact_metadata_post_is_never_retried(self):
+        opener = Mock()
+        opener.open.side_effect = urllib.error.HTTPError("https://api.github.com/artifact", 404, "Not Found", {}, None)
+        token_patch = patch.object(recovery, "TOKEN", "fixture")
+        opener_patch = patch.object(recovery.urllib.request, "build_opener", return_value=opener)
+        sleep_patch = patch.object(recovery.time, "sleep")
+        with token_patch, opener_patch, sleep_patch as sleep:
+            with self.assertRaises(urllib.error.HTTPError):
+                recovery.api("POST", "/repos/Jonathan-Harris1975/MAST/actions/artifacts/5", {"ref": "main"})
+        self.assertEqual(opener.open.call_count, 1)
+        sleep.assert_not_called()
+
+
 class RecoverMainCITests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
