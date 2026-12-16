@@ -36,7 +36,7 @@ async function runSmoke(env, args = []) {
   });
 }
 
-async function exerciseSmoke({ heartbeatSource = 'r2_s3', heartbeatAgeSeconds = 3, recentFailures = 0, mastStatus = 'healthy', mastOperationalDetail = '', wakeStatus = 'ready', workerMode = false, deployedSha = 'a'.repeat(40), hiveToken = 'test-hive-token', ramsBusyResponses = 0, productionState = 'GREEN', releaseDecision = 'ALLOW', productionManagerBody = null, productionManagerBodies = null, skipProductionManager = false, runtimeReadinessStatus = 200, runtimeReadinessBody = null, ramsConflictBody = null, productionManagerDelayMs = 0, smokeTimeoutMs = 3000, scheduleClock = '04:00', jobsStatus = 200 } = {}) {
+async function exerciseSmoke({ heartbeatSource = 'r2_s3', heartbeatAgeSeconds = 3, recentFailures = 0, recentJobs = [], mastStatus = 'healthy', mastOperationalDetail = '', wakeStatus = 'ready', workerMode = false, deployedSha = 'a'.repeat(40), hiveToken = 'test-hive-token', ramsBusyResponses = 0, productionState = 'GREEN', releaseDecision = 'ALLOW', productionManagerBody = null, productionManagerBodies = null, skipProductionManager = false, runtimeReadinessStatus = 200, runtimeReadinessBody = null, ramsConflictBody = null, productionManagerDelayMs = 0, smokeTimeoutMs = 3000, scheduleClock = '04:00', jobsStatus = 200 } = {}) {
   let aimsBase = '';
   let productionManagerRequests = 0;
   let mutationRequests = 0;
@@ -89,6 +89,7 @@ async function exerciseSmoke({ heartbeatSource = 'r2_s3', heartbeatAgeSeconds = 
           last_tick_at: new Date(Date.now() - heartbeatAgeSeconds * 1000).toISOString(),
           heartbeat_age_seconds: heartbeatAgeSeconds, healthy_max_age_seconds: 90,
           recent_failures: recentFailures,
+          recent_jobs: recentJobs,
         } },
       }] });
     }
@@ -203,12 +204,15 @@ test('smoke includes bounded durable heartbeat diagnostics when HIVE reports MAS
     mastStatus: 'down',
     mastOperationalDetail: 'MAST worker heartbeat has stopped (31320 seconds old).',
     recentFailures: 8,
+    recentJobs: [{ job: 'newsletter-ai-edge-sunday-send', group: 'newsletter', ok: false,
+      finished_at: '2026-12-13T05:12:00Z', operation_status: 'failed' }],
   });
   assert.equal(result.code, 1);
   assert.match(result.stderr, /HIVE did not report a healthy MAST Worker/);
   assert.match(result.stderr, /"status":"down"/);
   assert.match(result.stderr, /"heartbeat_age_seconds":3/);
   assert.match(result.stderr, /"recent_failures":8/);
+  assert.match(result.stderr, /"recent_failed_jobs":\[\{"job":"newsletter-ai-edge-sunday-send","group":"newsletter","finished_at":"2026-12-13T05:12:00Z","operation_status":"failed"\}\]/);
   assert.doesNotMatch(result.stderr, /test-hive-token/);
 });
 
@@ -219,9 +223,13 @@ test('smoke rejects a stale Worker heartbeat', async () => {
 });
 
 test('historical job failures are reported while live Worker and API checks continue', async () => {
-  const result = await exerciseSmoke({ workerMode: true, recentFailures: 2 });
+  const result = await exerciseSmoke({ workerMode: true, recentFailures: 2, recentJobs: [
+    { job: 'newsletter-ai-edge-sunday-send', group: 'newsletter', ok: false,
+      finished_at: '2026-12-13T05:12:00Z', operation_status: 'failed' },
+  ] });
   assert.equal(result.code, 0, result.stderr || result.stdout);
   assert.match(result.stdout, /MAST recorded 2 failed job\(s\) in its recent history/);
+  assert.match(result.stdout, /recent_failed_jobs.*newsletter-ai-edge-sunday-send/);
 });
 
 
@@ -314,7 +322,9 @@ test('Production Manager failure reports bounded per-repository gate evidence wi
         runtime_state: 'GREEN',
         health_status: 'healthy',
         readiness_status: 'ready',
-        detail: 'unfiltered diagnostic that must not be printed',
+        readiness: { status: 'ready', http_status: 200, detail: 'Probe returned a successful response.' },
+        detail: 'Liveness probe returned HTTP 404.',
+
         gate_evidence: {
           reason: 'Required exact-SHA workflow evidence is incomplete.',
           required_workflows: {
@@ -330,7 +340,9 @@ test('Production Manager failure reports bounded per-repository gate evidence wi
   assert.match(result.stderr, /repository_id\":\"RAMS/);
   assert.match(result.stderr, /Security and repository quality/);
   assert.match(result.stderr, /\"status\":\"missing/);
-  assert.doesNotMatch(result.stderr, /must-not-be-printed|unfiltered diagnostic/);
+  assert.match(result.stderr, /"detail":"Liveness probe returned HTTP 404/);
+  assert.match(result.stderr, /"readiness":\{"status":"ready","http_status":200,"detail":"Probe returned a successful response\."\}/);
+  assert.doesNotMatch(result.stderr, /must-not-be-printed/);
 });
 
 test('Production Manager diagnostics cap workflow evidence and report omissions', async () => {
