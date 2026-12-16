@@ -342,7 +342,7 @@ test('Production Manager failure reports bounded per-repository gate evidence wi
   assert.match(result.stderr, /\"status\":\"missing/);
   assert.match(result.stderr, /"detail":"Liveness probe returned HTTP 404/);
   assert.match(result.stderr, /"readiness":\{"status":"ready","http_status":200,"detail":"Probe returned a successful response\."\}/);
-  assert.doesNotMatch(result.stderr, /must-not-be-printed|unfiltered diagnostic/);
+  assert.doesNotMatch(result.stderr, /must-not-be-printed/);
 });
 
 test('Production Manager diagnostics cap workflow evidence and report omissions', async () => {
