@@ -1476,6 +1476,20 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
 
   const startedAt = new Date();
   const runKey = buildRunKey(job, at);
+  // A held occurrence is an explicit, durable no-op, not successful KDP
+  // publication or a failure to retry. Even forced dispatch cannot bypass it.
+  if (job.ownerHold === "kdp-kindle-acceptance-hold") {
+    const result = { job: job.id, group: job.group, ok: null, skipped: true,
+      reason: job.ownerHold, runKey, trigger, startedAt: startedAt.toISOString(),
+      finishedAt: new Date().toISOString(), durationMs: 0, targetPath: job.targetPath };
+    if (state.lastRunKeys?.[job.id] !== runKey) {
+      state.lastRunKeys[job.id] = runKey;
+      rememberResult(result);
+      await saveState();
+      console.log(JSON.stringify({ service: SERVICE_NAME, event: "job-held", ...result }));
+    }
+    return result;
+  }
   const oneOffBlock = oneOffAuditAdmissionReason(job, at, state);
   if (oneOffBlock) return { job: job.id, group: job.group, ok: false, skipped: true, reason: oneOffBlock, runKey, trigger,
     startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), durationMs: 0, targetPath: job.targetPath };
