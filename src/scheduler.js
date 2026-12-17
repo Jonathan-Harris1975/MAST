@@ -1054,6 +1054,7 @@ export function resultSummary(result) {
     job: result.job,
     group: result.group,
     ok: result.ok,
+    pending: result.ok === null,
     skipped: Boolean(result.skipped),
     reason: result.reason || null,
     status: result.status || null,
