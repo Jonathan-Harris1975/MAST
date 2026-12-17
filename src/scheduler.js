@@ -1041,6 +1041,14 @@ function socialTerminalFailure(result = {}) {
   return error || null;
 }
 
+/**
+ * Produces a summary object for logging and state persistence.
+ * @param {object} result - The raw job result from runJob.
+ * @returns {object} Summary with:
+ *   - ok: true (success), false (transport/async/response-policy failure), or null (planned observation handoff; downstream outcome unverified).
+ *   - skipped: true when the job was intentionally not executed (idempotency, lane busy, etc.).
+ *   - pending: true only when ok === null (observation handoff in progress).
+ */
 export function resultSummary(result) {
   return {
     job: result.job,
@@ -1655,13 +1663,13 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
     };
     // An early handoff also needs a bounded admission body: HTTP response
     // headers can arrive even if the acknowledgement never finishes.
-    const admissionBudget = job.asyncStatus?.boundAdmissionToCutoff ? asyncObservationBudget(job) : null;
+    const admissionBudget = job.asyncStatus?.boundAdmissionToCutoff ? asyncObservationBudget(job, new Date()) : null;
     const admissionSignal = admissionBudget ? AbortSignal.timeout(admissionBudget.timeoutMs) : null;
-    const admissionDeadline = () => Object.assign(
+    const admissionDeadline = Object.assign(
       new Error(`${job.id} stopped awaiting admission at observer handoff; upstream outcome unverified`),
       { code: "async-admission-unverified" },
     );
-    if (admissionBudget?.timeoutMs === 0) throw admissionDeadline();
+    if (admissionBudget?.timeoutMs === 0) throw admissionDeadline;
     let response, responseText;
     try {
       response = await fetchWithRetry(job.url, {
@@ -1673,7 +1681,7 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
       }, requestConfig);
       responseText = await response.text();
     } catch (error) {
-      if (admissionSignal?.aborted) throw admissionDeadline();
+      if (admissionSignal?.aborted) throw admissionDeadline;
       throw error;
     }
     const operationJob = response.ok ? await waitForAimsOperation(job, responseText) : null;
