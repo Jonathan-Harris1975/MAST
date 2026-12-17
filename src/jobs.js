@@ -1028,7 +1028,11 @@ const blotatoRecoveryJobs = [
       timezone: LOCAL_TIME_ZONE, catchUpMinutes },
     targetPath: "/blotato/autoshorts/schedule",
     authEnv: "AIMS_API_KEY", requiredServices: ["aims"],
-    asyncStatus: { ...blotatoRecoveryStatus, pollUntilLocalTime: "10:15" },
+    // Stop the first observer before the second admission begins. The
+    // final observer still owns the full original provider handoff deadline.
+    asyncStatus: { ...blotatoRecoveryStatus,
+      pollUntilLocalTime: time === "07:50" ? "08:33" : "10:15",
+      boundAdmissionToCutoff: time === "07:50" },
     requestRetries: 0, consumeFailureWindow: true,
   })),
   ...[

@@ -1667,14 +1667,29 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
       requestRetries: Number.isInteger(job.requestRetries) && job.requestRetries >= 0
         ? job.requestRetries : (job.method === "POST" ? 0 : CONFIG.requestRetries),
     };
-    const response = await fetchWithRetry(job.url, {
-      method: job.method,
-      headers,
-      body,
-      redirect: "follow",
-    }, requestConfig);
-
-    const responseText = await response.text();
+    // An early handoff also needs a bounded admission body: HTTP response
+    // headers can arrive even if the acknowledgement never finishes.
+    const admissionBudget = job.asyncStatus?.boundAdmissionToCutoff ? asyncObservationBudget(job) : null;
+    const admissionSignal = admissionBudget ? AbortSignal.timeout(admissionBudget.timeoutMs) : null;
+    const admissionDeadline = () => Object.assign(
+      new Error(`${job.id} stopped awaiting admission at observer handoff; upstream outcome unverified`),
+      { code: "async-admission-unverified" },
+    );
+    if (admissionBudget?.timeoutMs === 0) throw admissionDeadline();
+    let response, responseText;
+    try {
+      response = await fetchWithRetry(job.url, {
+        method: job.method,
+        headers,
+        body,
+        redirect: "follow",
+        ...(admissionSignal ? { signal: admissionSignal } : {}),
+      }, requestConfig);
+      responseText = await response.text();
+    } catch (error) {
+      if (admissionSignal?.aborted) throw admissionDeadline();
+      throw error;
+    }
     const operationJob = response.ok ? await waitForAimsOperation(job, responseText) : null;
     const asyncJob = response.ok ? await waitForConfiguredAsyncStatus(job, responseText) : null;
     const operationOk = !operationJob || (operationJob.status === "completed" && Number(operationJob.failures || 0) === 0);
@@ -1783,12 +1798,16 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
     return result;
   } catch (error) {
     const finishedAt = new Date();
+    const plannedHandoff = job.asyncStatus?.boundAdmissionToCutoff
+      && ["async-admission-unverified", "async-observation-timeout"].includes(error?.code);
     const result = {
       ...logBase,
-      event: "job-failed",
-      ok: false,
+      event: plannedHandoff ? "job-observation-handoff" : "job-failed",
+      ok: plannedHandoff ? null : false,
+      ...(plannedHandoff ? { skipped: true, pending: true } : {}),
       errorName: error?.name || "Error",
       errorMessage: error?.message || String(error),
+      ...(error?.code === "async-admission-unverified" ? { reason: error.code } : {}),
       ...(error?.code === "async-observation-timeout" ? {
         reason: error.code,
         asyncFailure: {
@@ -1825,7 +1844,7 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
 
     rememberResult(result);
     await saveState();
-    await emitJobFailureAlert(job, result);
+    if (!plannedHandoff) await emitJobFailureAlert(job, result);
     console.log(JSON.stringify(result));
     return result;
   } finally {
