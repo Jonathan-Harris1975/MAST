@@ -1668,14 +1668,16 @@ export const baseJobs = [
   nonBlocking: job.group === "operations"
     || job.group === "operations-backstop"
     || Boolean(job.asyncStatus),
-  // One heavyweight AIMS pipeline at a time, regardless of its MAST job ID.
-  // Distinct HIVE monitoring remains available; comms housekeeping has an
-  // independent lane so it shares a lane with weekly mailbox cleanup.
-  executionLane: ["operations", "operations-backstop", "blotato-recovery",
-    "zernio-newsletter", "zernio-editorial", "audits", "kdp", "outreach", "book-feature-outreach"].includes(job.group)
-    ? "aims-heavy" : ["email-maintenance", "comms-maintenance"].includes(job.group)
-      ? "aims-comms" : job.group === "hive-governance-monthly"
-        ? "hive-monthly" : null,
+  // These exact-slot backstops must reach AIMS even while the morning
+  // operation is still polling the same render. Serialise the backstops
+  // with each other; AIMS's slot claim, render lease and credit guard still
+  // decide whether to observe or recover the existing paid work.
+  executionLane: job.group === "blotato-recovery" ? "aims-blotato-recovery"
+    : ["operations", "operations-backstop", "zernio-newsletter", "zernio-editorial",
+      "audits", "kdp", "outreach", "book-feature-outreach"].includes(job.group)
+      ? "aims-heavy" : ["email-maintenance", "comms-maintenance"].includes(job.group)
+        ? "aims-comms" : job.group === "hive-governance-monthly"
+          ? "hive-monthly" : null,
 }));
 
 function boolEnv(name, fallback = true) {

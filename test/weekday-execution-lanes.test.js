@@ -93,3 +93,74 @@ test("every weekday heavy primary launch gets an explicit lane and no same-minut
     assert.equal(j.schedule.time, "19:30");
   }
 });
+
+test("a stalled morning operation cannot consume the Blotato recovery window", { timeout: 5000 }, async () => {
+  const { baseJobs } = await import("../src/jobs.js");
+  const temp = await mkdtemp(path.join(os.tmpdir(), "mast-blotato-lane-"));
+  const settings = { MAST_STATE_BACKEND: "local", STATE_FILE: path.join(temp, "state.json"), AIMS_API_KEY: "test-key" };
+  const previous = Object.fromEntries(Object.keys(settings).map(key => [key, process.env[key]]));
+  const requests = [];
+  let entered, release, active;
+  const started = new Promise(resolve => { entered = resolve; });
+  const sessionId = "BLT-reality-check-2026-12-17-am";
+  const server = http.createServer((req, res) => {
+    requests.push(`${req.method} ${req.url}`);
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/ops/run/thursday-am") {
+      res.writeHead(202);
+      res.end(JSON.stringify({ job: { id: "thursday-test" } }));
+    } else if (req.url === "/ops/jobs/thursday-test") {
+      release = () => res.end(JSON.stringify({ job: { status: "completed", failures: 0 } }));
+      entered();
+    } else if (req.method === "POST" && req.url === "/blotato/autoshorts/schedule") {
+      res.writeHead(202);
+      res.end(JSON.stringify({ sessionId, duplicatePrevented: true, started: false }));
+    } else if (req.url === `/blotato/jobs/${sessionId}`) {
+      const posts = ["instagram", "facebook", "tiktok", "youtube"].map(platform =>
+        ({ platform, confirmed: true, postSubmissionId: `${platform}-exact-slot` }));
+      res.end(JSON.stringify({ job: { status: "completed", result: { ok: true, posts } } }));
+    } else {
+      res.writeHead(404);
+      res.end("{}");
+    }
+  });
+  Object.assign(process.env, settings);
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const { runJob } = await import(`../src/scheduler.js?blotato-isolation=${Date.now()}`);
+    const local = id => {
+      const job = baseJobs.find(item => item.id === id);
+      const url = `http://127.0.0.1:${server.address().port}${job.targetPath}`;
+      if (!job.asyncStatus) return { ...job, url, targetUrl: url, requiredServices: [] };
+      // The retained test fixture represents London 07:50, not today's wall clock.
+      const { pollUntilLocalTime, ...asyncStatus } = job.asyncStatus;
+      return { ...job, url, targetUrl: url, asyncStatus, requiredServices: [] };
+    };
+    active = runJob(local("operation-thursday-am"), { at: new Date("2026-12-17T04:00:00Z") });
+    await Promise.race([started, active.then(() => assert.fail("operation settled before the recovery fixture began"))]);
+    const result = await runJob(local("blotato-weekday-am-backstop"), { at: new Date("2026-12-17T07:50:00Z") });
+    assert.equal(result.ok, true, result.reason || result.errorMessage);
+    assert.equal(result.asyncJob.asyncId, sessionId);
+    assert.deepEqual(requests, [
+      "POST /ops/run/thursday-am",
+      "GET /ops/jobs/thursday-test",
+      "POST /blotato/autoshorts/schedule",
+      `GET /blotato/jobs/${sessionId}`,
+    ]);
+    assert.equal(new Set(baseJobs.filter(j => j.group === "blotato-recovery").map(j => j.executionLane)).size, 1);
+    release();
+    release = undefined;
+    assert.equal((await active).ok, true);
+  } finally {
+    release?.();
+    await active?.catch(() => {});
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(temp, { recursive: true, force: true });
+  }
+});
