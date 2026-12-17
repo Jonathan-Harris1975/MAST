@@ -250,7 +250,7 @@ test("Blotato first and late backstops are weekday-only, idempotent and verify t
     const am = job.targetPath === "/blotato/autoshorts/schedule";
     const startToAir = (am ? 10 * 60 + 30 : 16 * 60 + 30) - hour * 60 - minute;
     assert.ok(startToAir - job.schedule.catchUpMinutes >= 90);
-    assert.equal(job.asyncStatus.pollUntilLocalTime, am ? "10:15"
+    assert.equal(job.asyncStatus.pollUntilLocalTime, am ? (job.schedule.time === "07:50" ? "08:33" : "10:15")
       : job.schedule.days[0] === "friday" ? "16:15"
         : ["wednesday", "thursday"].includes(job.schedule.days[0]) ? "18:45" : "18:15");
     assert.equal(job.schedule.catchUpMinutes, am ? (job.id.includes("late") ? 25 : 30) : 50);
@@ -1154,3 +1154,97 @@ test("retains weekly reflection receipt and disabled-ledger outcome in durable s
   assert.equal(resultSummary({ job }).reflectionOutcome, null);
   assert.equal(resultSummary({ job: "unrelated-job" }).reflectionOutcome, undefined);
 });
+
+test("early Blotato AM backstops leave the existing late admission its full London window", () => {
+  for (const [id, day] of [
+    ["blotato-weekday-am-backstop", "2026-12-17"],
+    ["blotato-friday-am-backstop", "2026-12-18"],
+  ]) {
+    const early = baseJobs.find(job => job.id === id);
+    const late = baseJobs.find(job => job.id === "blotato-weekday-am-late-backstop");
+    assert.equal(isTimedJobDue(early, new Date(`${day}T08:19:59Z`)), true);
+    assert.equal(isTimedJobDue(late, new Date(`${day}T08:35:00Z`)), true);
+    assert.equal(isTimedJobDue(late, new Date(`${day}T09:00:00Z`)), false);
+    assert.equal(early.executionLane, late.executionLane, "the existing admissions must stay serial");
+    assert.deepEqual(asyncObservationBudget(early, new Date(`${day}T08:19:59Z`)), { bounded: true, timeoutMs: 781000 });
+    assert.equal(asyncObservationBudget(early, new Date(`${day}T08:33:00Z`)).timeoutMs, 0);
+    assert.equal(asyncObservationBudget(late, new Date(`${day}T10:14:00Z`)).timeoutMs, 60000);
+  }
+});
+
+for (const stalledAt of ["admission", "status"]) {
+  test(`late AM backstop reuses the exact slot after a stalled early ${stalledAt} body`, { timeout: 5000 }, async t => {
+    const temp = await mkdtemp(path.join(os.tmpdir(), "mast-am-handoff-"));
+    const settings = { MAST_STATE_BACKEND: "local", STATE_FILE: path.join(temp, "state.json"), AIMS_API_KEY: "test-token" };
+    const previous = Object.fromEntries(Object.keys(settings).map(key => [key, process.env[key]]));
+    const sessionId = "BLT-reality-check-2026-12-17-am";
+    const complete = ["instagram", "facebook", "tiktok", "youtube"].map(platform =>
+      ({ platform, confirmed: true, postSubmissionId: `${platform}-exact-slot` }));
+    const postJobs = [];
+    let pollGets = 0;
+    let paidRenders = 0;
+    let stalledBodyReached = false;
+    const server = http.createServer((req, res) => {
+      if (req.method === "POST") {
+        postJobs.push(req.headers["x-trigger-job"]);
+        // The real AIMS route owns this idempotent paid render. The mock
+        // models the same retained slot for two already-existing admissions.
+        if (postJobs.length === 1) paidRenders += 1;
+        res.writeHead(202, { "content-type": "application/json" });
+        if (stalledAt === "admission" && postJobs.length === 1) {
+          stalledBodyReached = true;
+          res.write('{"sessionId":');
+          return;
+        }
+        return res.end(JSON.stringify({ sessionId, duplicatePrevented: postJobs.length === 2 }));
+      }
+      assert.equal(req.url, `/blotato/jobs/${sessionId}`);
+      pollGets += 1;
+      res.writeHead(200, { "content-type": "application/json" });
+      if (stalledAt === "status" && pollGets === 1) {
+        stalledBodyReached = true;
+        res.write('{"job":');
+        return;
+      }
+      res.end(JSON.stringify({ job: { status: "completed", result: { ok: true, posts: complete } } }));
+    });
+    await listen(server);
+    Object.assign(process.env, settings);
+    try {
+      const { runJob } = await import(`../src/scheduler.js?early-handoff=${stalledAt}`);
+      const local = id => {
+        const job = baseJobs.find(candidate => candidate.id === id);
+        const url = `http://127.0.0.1:${server.address().port}${job.targetPath}`;
+        return { ...job, url, targetUrl: url };
+      };
+      const early = local("blotato-weekday-am-backstop");
+      const late = local("blotato-weekday-am-late-backstop");
+      // Keep the actual clock near the early observer's handoff so a real
+      // hung HTTP body reaches the London cutoff quickly in the fixture.
+      t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-17T08:32:59.500Z") });
+      const earlyAt = new Date("2026-12-17T08:19:59Z");
+      const first = await runJob(early, { at: earlyAt });
+      assert.equal(stalledBodyReached, true);
+      assert.equal(first.ok, null);
+      assert.equal(first.pending, true);
+      assert.equal(resultSummary(first).skipped, true);
+      assert.equal(first.reason, stalledAt === "admission" ? "async-admission-unverified" : "async-observation-timeout");
+      assert.equal((await runJob(early, { at: earlyAt })).skipped, true);
+      const lateAt = new Date("2026-12-17T08:35:00Z");
+      t.mock.timers.setTime(lateAt.getTime());
+      assert.equal(isTimedJobDue(late, lateAt), true);
+      const second = await runJob(late, { at: lateAt });
+      assert.equal(second.ok, true);
+      assert.equal(second.asyncJob.asyncId, sessionId);
+      assert.deepEqual(postJobs, [early.id, late.id]);
+      assert.equal(paidRenders, 1);
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key]; else process.env[key] = value;
+      }
+      server.closeAllConnections();
+      await close(server);
+      await rm(temp, { recursive: true, force: true });
+    }
+  });
+}
