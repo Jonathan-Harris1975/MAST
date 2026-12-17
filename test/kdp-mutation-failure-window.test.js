@@ -83,7 +83,9 @@ test("KDP terminal failures do not resubmit a durable slot; completion is separa
     assert.equal(later.ok, false);
     assert.equal(later.asyncFailure.asyncId, "worker-session-2");
 
-    const print = realJob("kdp-print-pricing-1710");
+    // Exercise the existing worker contract as it will operate after the
+    // separately verified Kindle acceptance hold is released.
+    const print = { ...realJob("kdp-print-pricing-1710"), ownerHold: null };
     const noOp = await afterRestart(print, { at: new Date("2026-12-02T17:10:00Z"), trigger: "test" });
     assert.equal(noOp.ok, true, "the worker completed; that is not a verified price correction");
     assert.equal(posts.length, 3);
@@ -113,6 +115,51 @@ test("KDP terminal failures do not resubmit a durable slot; completion is separa
       ok: true, kdpWritesPerformed: false, publishedPrintEditions: 0, examined: 0, noWork: true,
     });
     assert.doesNotMatch(stateText, /not-part-of-durable-scheduler-evidence/);
+  } finally {
+    if (saved.backend === undefined) delete process.env.MAST_STATE_BACKEND;
+    else process.env.MAST_STATE_BACKEND = saved.backend;
+    if (saved.file === undefined) delete process.env.STATE_FILE;
+    else process.env.STATE_FILE = saved.file;
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+
+test("owner Kindle acceptance hold consumes only routine print write slots without dispatch", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "mast-kdp-print-hold-"));
+  const saved = { backend: process.env.MAST_STATE_BACKEND, file: process.env.STATE_FILE };
+  let requests = 0;
+  const server = createServer((_req, res) => { requests++; res.end("{}"); });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  try {
+    process.env.MAST_STATE_BACKEND = "local";
+    process.env.STATE_FILE = path.join(dir, "scheduler-state.json");
+    const { runJob } = await import(`../src/scheduler.js?kdp-print-hold=${Date.now()}`);
+    const held = baseJobs.filter(job => job.ownerHold === "kdp-kindle-acceptance-hold");
+    assert.deepEqual(held.map(job => job.id).sort(),
+      ["kdp-print-pricing-1540", "kdp-print-pricing-1710", "kdp-print-production"]);
+    for (const job of held) {
+      const url = `http://127.0.0.1:${server.address().port}${job.targetPath}`;
+      const at = new Date(`2026-12-17T${job.schedule.time}:00Z`);
+      const target = { ...job, url, targetUrl: url, authEnv: null, requiredServices: [] };
+      for (const force of [false, true]) {
+        const result = await runJob(target, { at, trigger: "test", force });
+        assert.equal(result.ok, null);
+        assert.equal(result.skipped, true);
+        assert.equal(result.reason, "kdp-kindle-acceptance-hold");
+      }
+    }
+    assert.equal(requests, 0);
+    const durable = JSON.parse(await readFile(process.env.STATE_FILE, "utf8"));
+    for (const job of held) {
+      assert.ok(durable.lastRunKeys[job.id]);
+      const rows = durable.recentResults.filter(row => row.job === job.id);
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0].reason, "kdp-kindle-acceptance-hold");
+      assert.equal(rows[0].ok, null);
+    }
+    assert.equal(durable.metrics.jobsSucceeded, 0);
   } finally {
     if (saved.backend === undefined) delete process.env.MAST_STATE_BACKEND;
     else process.env.MAST_STATE_BACKEND = saved.backend;
