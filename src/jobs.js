@@ -1665,6 +1665,11 @@ export const baseJobs = [
   ...koyebPowerJobs,
 ].map((job) => ({
   ...job,
+  // Owner decision, 17 December 2026: do not send routine print writes
+  // until Kindle acceptance is independently proved. Preserve the timetable,
+  // read-only preflight and the original production contracts for reactivation.
+  ...(["/kdp/print/production/run", "/kdp/audit/pricing/print/run"].includes(job.targetPath)
+    ? { ownerHold: "kdp-kindle-acceptance-hold" } : {}),
   // Do not let one multi-hour AIMS operation or other accepted async job
   // monopolise the single scheduler tick, starving later content backstops.
   // Only status-polled/durable work uses this mode; normal provider writes
