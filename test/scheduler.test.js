@@ -1141,3 +1141,16 @@ test("last Blotato AM admission closes at 09:00, with observation ending at the 
   const publishedCutoff = asyncObservationBudget(job, new Date("2026-12-17T10:14:00Z"));
   assert.deepEqual(publishedCutoff, { bounded: true, timeoutMs: 60000 });
 });
+
+test("retains weekly reflection receipt and disabled-ledger outcome in durable scheduler summaries", () => {
+  const job = "comms-hub-weekly-intelligence-reflection";
+  for (const outcome of [
+    { type: "weeklyIntelligenceReflection", state: "ledger_disabled" },
+    { type: "weeklyIntelligenceReflection", state: "report_required_ledger_disabled" },
+    { type: "weeklyIntelligenceReflection", state: "reused", weekKey: "2026-W51", reportId: "rfl_0123456789abcdefghjkmnpqrs" },
+  ]) {
+    assert.deepEqual(resultSummary({ job, responsePolicy: { observations: [outcome] } }).reflectionOutcome, outcome);
+  }
+  assert.equal(resultSummary({ job }).reflectionOutcome, null);
+  assert.equal(resultSummary({ job: "unrelated-job" }).reflectionOutcome, undefined);
+});
