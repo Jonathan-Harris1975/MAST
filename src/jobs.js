@@ -400,6 +400,11 @@ const commsHubWeeklyIntelligenceReflection = aimsPostJob({
         message: "The daily Comms Hub response omitted a required housekeeping stage.",
       },
       { type: "arrayEveryEquals", path: "stages", key: "ok", value: true, message: "At least one daily Comms Hub housekeeping stage failed." },
+      {
+        type: "weeklyIntelligenceReflection",
+        requireReport: boolEnv("MAST_COMMS_HUB_REFLECTION_REQUIRE_REPORT", false),
+        message: "AIMS weekly reflection did not prove a valid report outcome.",
+      },
     ],
   },
 });

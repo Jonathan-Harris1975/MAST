@@ -1068,6 +1068,9 @@ export function resultSummary(result) {
     asyncStatus: result.asyncJob?.status || result.asyncFailure?.status || null,
     asyncId: result.asyncJob?.asyncId || result.asyncFailure?.asyncId || null,
     asyncPolicyFailures: result.asyncFailure?.responsePolicy?.failures || [],
+    ...(result.job === "comms-hub-weekly-intelligence-reflection" ? {
+      reflectionOutcome: result.responsePolicy?.observations?.find((entry) => entry.type === "weeklyIntelligenceReflection") || null,
+    } : {}),
     ...(socialTerminalFailure(result) ? { socialFailureCode: socialTerminalFailure(result) } : {}),
     ...(result.group === "blotato-recovery" ? {
       asyncPhase: result.asyncJob?.phase || result.asyncFailure?.phase || null,
@@ -1666,7 +1669,7 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
       && asyncJob.terminalResponsePolicy?.ok !== false
     );
     const responsePolicy = response.ok && operationOk && asyncOk
-      ? evaluateResponsePolicy(job.responsePolicy, responseText)
+      ? evaluateResponsePolicy(job.responsePolicy, responseText, { at: startedAt })
       : { ok: true, checked: false, failures: [] };
     const providerReportedFailure = response.ok && responseReportsFailure(responseText);
     const jobOk = response.ok && operationOk && asyncOk && responsePolicy.ok && !providerReportedFailure;

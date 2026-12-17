@@ -7,7 +7,54 @@ function describe(value) {
   try { return JSON.stringify(value); } catch { return String(value); }
 }
 
-export function evaluateResponsePolicy(policy, responseText) {
+// AIMS reports on the previous closed UTC ISO week. Its daily housekeeping
+// lease is keyed by the Europe/London business date, not the weekly report key.
+function reflectionWindow(at) {
+  const date = new Date(at);
+  if (!Number.isFinite(date.getTime())) return null;
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(date).filter((part) => part.type !== "literal").map((part) => [part.type, part.value]));
+  const monday = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() - (date.getUTCDay() || 7) + 1));
+  const thursday = new Date(monday.getTime() - 4 * 86400000);
+  const yearStart = new Date(Date.UTC(thursday.getUTCFullYear(), 0, 1));
+  const week = Math.ceil(((thursday - yearStart) / 86400000 + 1) / 7);
+  return {
+    windowKey: `daily:${parts.year}-${parts.month}-${parts.day}`,
+    weekKey: `${thursday.getUTCFullYear()}-W${String(week).padStart(2, "0")}`,
+  };
+}
+
+function reflectionOutcome(payload, check, at) {
+  const expected = reflectionWindow(at);
+  const matches = Array.isArray(payload?.stages)
+    ? payload.stages.filter((stage) => stage?.name === "weekly_intelligence_reflection") : [];
+  const stage = matches[0];
+  const sameDayReplay = payload?.skipped === true && payload?.reason === "window_complete";
+  if (!expected || payload?.ok !== true || payload?.runType !== "daily" || payload?.permanent !== true
+    || payload.windowKey !== expected.windowKey
+    || (sameDayReplay ? (payload.dryRun !== undefined && payload.dryRun !== false)
+      : (payload.skipped === true || payload.dryRun !== false))) {
+    return { state: "invalid_housekeeping_window" };
+  }
+  if (matches.length !== 1 || stage?.ok !== true || stage.dryRun === true) {
+    return { state: "invalid_reflection_stage" };
+  }
+  if (stage.generated === false && stage.reason === "ledger_disabled"
+    && stage.weekKey == null && stage.reportId == null) {
+    return { state: check.requireReport === true ? "report_required_ledger_disabled" : "ledger_disabled" };
+  }
+  if (stage.reason != null || (stage.generated !== true && !(stage.generated === false && stage.reused === true))) {
+    return { state: "report_not_confirmed" };
+  }
+  if (stage.weekKey !== expected.weekKey) return { state: "incorrect_week", expectedWeekKey: expected.weekKey };
+  if (typeof stage.reportId !== "string" || !/^rfl_[0-9a-hjkmnp-tv-z]{26}$/.test(stage.reportId)) {
+    return { state: "missing_report_receipt" };
+  }
+  return { state: sameDayReplay || stage.reused === true ? "reused" : "generated", weekKey: stage.weekKey, reportId: stage.reportId };
+}
+
+export function evaluateResponsePolicy(policy, responseText, { at = new Date() } = {}) {
   if (!policy?.checks?.length) return { ok: true, checked: false, failures: [] };
 
   let payload;
@@ -22,7 +69,21 @@ export function evaluateResponsePolicy(policy, responseText) {
   }
 
   const failures = [];
+  const observations = [];
   for (const check of policy.checks) {
+    if (check?.type === "weeklyIntelligenceReflection") {
+      const outcome = reflectionOutcome(payload, check, at);
+      observations.push({ type: check.type, ...outcome });
+      if (!["generated", "reused", "ledger_disabled"].includes(outcome.state)) {
+        failures.push({
+          type: check.type,
+          actual: outcome.state,
+          message: `${check.message || "Reflection outcome not verified."} (${outcome.state})`,
+        });
+      }
+      continue;
+    }
+
     if (check?.type === "equals") {
       const actual = valueAtPath(payload, check.path);
       if (actual !== check.value) failures.push({
@@ -122,5 +183,5 @@ export function evaluateResponsePolicy(policy, responseText) {
     });
   }
 
-  return { ok: failures.length === 0, checked: true, failures };
+  return { ok: failures.length === 0, checked: true, failures, ...(observations.length ? { observations } : {}) };
 }
