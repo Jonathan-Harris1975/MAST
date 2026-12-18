@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { setTimeout as abortableSleep } from "node:timers/promises";
 import { jobs, LOCAL_TIME_ZONE, SERVICE_NAME, USER_AGENT, koyebServiceUrl, WEBSITE_170_ONE_OFF_ID, WEBSITE_170_ONE_OFF_DATE } from "./jobs.js";
 import { aimsUrl } from "./service-origins.js";
+import { publishingRecoverySignal } from "./publishing-recovery-signal.js";
 import { sendOperationalEvent } from "./alerts.js";
 import { evaluateResponsePolicy } from "./response-policy.js";
 
@@ -1414,7 +1415,7 @@ async function emitJobFailureAlert(job, result) {
   const streak = Number(state.failureStreaks?.[job.id] || 0);
   const monthlyOrAudit = job.group === "audits" || ["monthly", "nth-weekday-monthly"].includes(job.schedule?.type);
   try {
-    const delivery = await sendOperationalEvent({
+    const delivery = await sendOperationalEvent(publishingRecoverySignal(job, result) || {
       event_id: `mast:${job.id}:${result.runKey || "unknown"}:failed`,
       severity: monthlyOrAudit ? "critical" : "error",
       event_type: "scheduled_job_failure",
