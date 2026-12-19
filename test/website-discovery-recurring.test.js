@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 
 const flagPrefix = "MAST_WEBSITE_DISCOVERY_";
-const flags = ["SEO", "SERPAPI", "OPENPAGERANK", "GOOGLE_INDEX_INSPECTION", "CLOUDFLARE_CRAWLER", "CLOUDFLARE_SELF_IDENTIFIED", "CLORO"]
+const flags = ["SEO", "SERPAPI", "OPENPAGERANK", "GOOGLE_INDEX_INSPECTION", "CLOUDFLARE_CRAWLER", "CLOUDFLARE_SELF_IDENTIFIED", "CLORO", "CRAWLGRAPH"]
   .map(name => flagPrefix + name + "_RECURRING_ENABLED");
 for (const flag of flags) process.env[flag] = "true";
 process.env.APP_ENV = "test";
@@ -24,31 +24,36 @@ const schedulerToken = "a".repeat(32);
 const suiteBearer = "synthetic-suite-test-token";
 let serial = 0;
 
-async function isolated(t) {
+async function isolated(t, at = slot) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "mast-web-discovery-test-"));
   const stateFile = path.join(directory, "state.json");
   process.env.STATE_FILE = stateFile;
   process.env.AIMS_API_KEY = suiteBearer;
   process.env.MAST_WEBSITE_DISCOVERY_SCHEDULER_TOKEN = schedulerToken;
-  t.mock.timers.enable({ apis: ["Date"], now: slot });
+  t.mock.timers.enable({ apis: ["Date"], now: at });
   t.after(() => rm(directory, { recursive: true, force: true }));
   const load = () => import(`../src/scheduler.js?website-discovery=${++serial}`);
   return { scheduler: await load(), load, stateFile };
 }
 
-test("all seven supported lanes are independently opt-in and never create pretriggers", () => {
+test("all eight supported lanes are independently opt-in and never create pretriggers", () => {
   const childEnv = { ...process.env, ...Object.fromEntries(flags.map(flag => [flag, "false"])) };
   const script = 'import { jobs } from "./src/jobs.js"; console.log(jobs.filter(j=>j.websiteDiscoveryRecurring).map(j=>j.id).join(","));';
   const spawn = (env) => spawnSync(process.execPath, ["--input-type=module", "-e", script], { env, encoding: "utf8" });
   const disabled = spawn(childEnv);
   assert.equal(disabled.status, 0, disabled.stderr);
   assert.equal(disabled.stdout.trim(), "");
-  const cloroOnly = spawn({ ...childEnv, [flags.at(-1)]: "true" });
+  const cloroOnly = spawn({ ...childEnv, [flagPrefix + "CLORO_RECURRING_ENABLED"]: "true" });
   assert.equal(cloroOnly.status, 0, cloroOnly.stderr);
   assert.equal(cloroOnly.stdout.trim(), "website-discovery-recurring-cloro");
+  const crawlOnly = spawn({ ...childEnv, [flagPrefix + "CRAWLGRAPH_RECURRING_ENABLED"]: "true" });
+  assert.equal(crawlOnly.status, 0, crawlOnly.stderr);
+  assert.equal(crawlOnly.stdout.trim(), "website-discovery-recurring-crawlgraph");
   assert.deepEqual(validateJobRegistry(baseJobs), []);
   const lanes = baseJobs.filter(candidate => candidate.websiteDiscoveryRecurring);
-  assert.equal(lanes.length, 7);
+  assert.equal(lanes.length, 8);
+  assert.deepEqual(lanes.find(lane => lane.body.provider === "crawlgraph").schedule,
+    { type: "weekly", days: ["friday"], time: "09:40", timezone: "UTC", catchUpMinutes: 30 });
   for (const lane of lanes) {
     assert.equal(lane.schedule.timezone, "UTC");
     assert.equal(lane.schedule.catchUpMinutes, 30);
@@ -57,6 +62,23 @@ test("all seven supported lanes are independently opt-in and never create pretri
     assert.equal(lane.consumeFailureWindow, true);
     assert.ok(!pretriggerJobs.some(pretrigger => pretrigger.sourceJobId === lane.id));
   }
+});
+
+test("W03 sends only the owned-evidence lane ID and UTC date, with no replay after a lost result", async t => {
+  const graphSlot = new Date("2027-01-08T09:41:00Z");
+  const graph = baseJobs.find(candidate => candidate.id === "website-discovery-recurring-crawlgraph");
+  const { scheduler, load } = await isolated(t, graphSlot);
+  const fetch = t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, "https://aims.example/ops/website-discovery/provider-recurring");
+    assert.equal(options.headers.authorization, "Bearer " + suiteBearer);
+    assert.equal(options.headers["x-aims-website-scheduler-token"], schedulerToken);
+    assert.deepEqual(JSON.parse(options.body), { provider: "crawlgraph", slotDate: "2027-01-08" });
+    throw new Error("lost AIMS response fixture");
+  });
+  assert.equal((await scheduler.runJob(graph, { at: graphSlot, trigger: "scheduled-tick" })).ok, false);
+  const restarted = await load();
+  assert.equal((await restarted.runJob(graph, { at: graphSlot })).reason, "already-ran-for-this-schedule-window");
+  assert.equal(fetch.mock.callCount(), 1);
 });
 
 test("scheduled dispatch persists one-shot intent before an exact dual-auth no-redirect POST", async t => {

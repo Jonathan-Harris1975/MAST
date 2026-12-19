@@ -108,8 +108,11 @@ These additional jobs are absent from the registry by default. Each flag enables
 | `MAST_WEBSITE_DISCOVERY_CLOUDFLARE_CRAWLER_RECURRING_ENABLED` | Verified Cloudflare Bot Management evidence | Thursday 20:15 |
 | `MAST_WEBSITE_DISCOVERY_CLOUDFLARE_SELF_IDENTIFIED_RECURRING_ENABLED` | Cloudflare user-agent observations (not verified bot identity) | Monday 21:15 |
 | `MAST_WEBSITE_DISCOVERY_CLORO_RECURRING_ENABLED` | Cloro | Thursday 21:15 |
+| `MAST_WEBSITE_DISCOVERY_CRAWLGRAPH_RECURRING_ENABLED` | CrawlGraph owned-domain Common Crawl snapshot | Friday 09:40 |
 
 MAST sends an exact provider and UTC date to `POST /ops/website-discovery/provider-recurring` at the configured HTTPS AIMS origin. It uses the existing `AIMS_API_KEY` bearer and the independent `MAST_WEBSITE_DISCOVERY_SCHEDULER_TOKEN` (32–256 visible ASCII characters, no spaces; configured as `WEBSITE_DISCOVERY_MAST_TOKEN` on AIMS). Set neither credentials nor flags merely because code was deployed. Enable a lane only after verifying its exact AIMS deployment, approved scope/provider access, read permission where required, and free allowance or applicable zero-cost entitlement. AIMS alone validates the private owner grant, provider eligibility and remaining budget; MAST sends no grant or vendor credentials.
+
+CrawlGraph's 09:40–10:10 UTC opening leaves time before the ordinary first-Friday Council. It is an offered slot, not a weekly provider fetch. AIMS requires an independently approved pinned release and fresh free-cycle evidence; it never looks for the latest release or resamples a previously attempted scheduled release.
 
 MAST durably consumes a slot before its one POST, never follows redirects and never retries a timeout, non-200 response or invalid receipt. AIMS is the cross-instance deduplication authority for the provider/UTC date. A valid `no_work` or `duplicate` receipt means the scheduler slot settled, not that a fresh observation was collected. Follow separate actions for verified provider data, coverage and the Council’s own report.
 
