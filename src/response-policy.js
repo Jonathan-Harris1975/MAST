@@ -84,6 +84,17 @@ export function evaluateResponsePolicy(policy, responseText, { at = new Date() }
       continue;
     }
 
+    if (check?.type === "websiteDiscoveryRecurring") {
+      const slotDate = new Date(at).toISOString().slice(0, 10);
+      if (payload?.ok !== true || payload?.provider !== check.provider || payload?.slotDate !== slotDate
+        || !["retained", "no_work", "duplicate"].includes(payload?.status)) {
+        failures.push({ type: check.type, message: "AIMS did not confirm the exact Website Discovery slot." });
+      } else {
+        observations.push({ type: check.type, provider: check.provider, slotDate, status: payload.status });
+      }
+      continue;
+    }
+
     if (check?.type === "equals") {
       const actual = valueAtPath(payload, check.path);
       if (actual !== check.value) failures.push({
