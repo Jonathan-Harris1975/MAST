@@ -1623,6 +1623,34 @@ const weekendNewsletterBackstops = [
 ];
 
 
+// Optional, bounded evidence slots. Exact provider and owner admission stay in AIMS.
+const websiteDiscoveryRecurringJobs = [
+  { provider: "seo-metrics-api", flag: "MAST_WEBSITE_DISCOVERY_SEO_RECURRING_ENABLED", weekday: "tuesday", time: "20:15" },
+  { provider: "cloro", flag: "MAST_WEBSITE_DISCOVERY_CLORO_RECURRING_ENABLED", weekday: "thursday", time: "21:15" },
+  { provider: "serpapi", flag: "MAST_WEBSITE_DISCOVERY_SERPAPI_RECURRING_ENABLED", weekday: "tuesday", time: "21:15" },
+  { provider: "openpagerank", flag: "MAST_WEBSITE_DISCOVERY_OPENPAGERANK_RECURRING_ENABLED", weekday: "wednesday", time: "20:15" },
+  { provider: "cloudflare-crawler", flag: "MAST_WEBSITE_DISCOVERY_CLOUDFLARE_CRAWLER_RECURRING_ENABLED", weekday: "thursday", time: "20:15" },
+  { provider: "cloudflare-self-identified-crawler", flag: "MAST_WEBSITE_DISCOVERY_CLOUDFLARE_SELF_IDENTIFIED_RECURRING_ENABLED", weekday: "monday", time: "21:15" },
+  { provider: "google-index-inspection", flag: "MAST_WEBSITE_DISCOVERY_GOOGLE_INDEX_INSPECTION_RECURRING_ENABLED", weekday: "wednesday", time: "21:15" },
+].filter(({ flag }) => boolEnv(flag, false)).map(({ provider, flag, weekday, time }) => ({
+  ...aimsPostJob({
+    id: `website-discovery-recurring-${provider}`,
+    group: "website-discovery-recurring",
+    description: `Request at most one approved ${provider} evidence probe in this weekly UTC slot.`,
+    schedule: { type: "weekly", days: [weekday], time, timezone: "UTC", catchUpMinutes: 30 },
+    targetPath: "/ops/website-discovery/provider-recurring",
+    authEnv: "AIMS_API_KEY",
+    requiredServices: ["aims"],
+    body: { provider },
+    localDateField: "slotDate",
+    responsePolicy: { checks: [{ type: "websiteDiscoveryRecurring", provider }] },
+    requestRetries: 0,
+    consumeFailureWindow: true,
+  }),
+  websiteDiscoveryRecurring: true,
+  websiteDiscoveryEnableEnv: flag,
+}));
+
 export const baseJobs = [
   ...operationWindowJobs,
   ...operationContentBackstops,
@@ -1652,6 +1680,7 @@ export const baseJobs = [
   zernioWeeklyQuiz,
   ...monthlyAuditPrimaries,
   ...monthlyAuditRecoveryJobs,
+  ...websiteDiscoveryRecurringJobs,
   website170Acceptance,
   ...kdpWeeklyJobs,
   ...kdpRoyaltyFloorJobs,
@@ -1676,12 +1705,14 @@ export const baseJobs = [
   // remain synchronous and governed by their own idempotency contracts.
   nonBlocking: job.group === "operations"
     || job.group === "operations-backstop"
-    || Boolean(job.asyncStatus),
+    || Boolean(job.asyncStatus)
+    || job.websiteDiscoveryRecurring === true,
   // These exact-slot backstops must reach AIMS even while the morning
   // operation is still polling the same render. Serialise the backstops
   // with each other; AIMS's slot claim, render lease and credit guard still
   // decide whether to observe or recover the existing paid work.
-  executionLane: job.group === "blotato-recovery" ? "aims-blotato-recovery"
+  executionLane: job.websiteDiscoveryRecurring ? "aims-website-discovery-recurring"
+    : job.group === "blotato-recovery" ? "aims-blotato-recovery"
     : ["operations", "operations-backstop", "zernio-newsletter", "zernio-editorial",
       "audits", "kdp", "outreach", "book-feature-outreach"].includes(job.group)
       ? "aims-heavy" : ["email-maintenance", "comms-maintenance"].includes(job.group)
@@ -1746,7 +1777,7 @@ function shouldHavePretriggers(job) {
   return job?.authEnv === "AIMS_API_KEY"
     && ["weekly", "monthly", "nth-weekday-monthly", "once"].includes(job.schedule?.type)
     && !job.managedPretrigger
-    && !["operations", "operations-backstop", "newsletter-backstop"].includes(job.group);
+    && !["operations", "operations-backstop", "newsletter-backstop", "website-discovery-recurring"].includes(job.group);
 }
 
 function buildPretriggerJobs(sourceJobs) {

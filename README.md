@@ -95,6 +95,24 @@ scheduled worker.
 
 The monthly website (first Friday) and AIMS Content Master (second Friday) schedules have four same-month recovery windows, 1, 3, 8 and 13 days later at 21:30 Europe/London, each closing after two hours. Recovery has its own authenticated AIMS route, stable slot key, and pre-POST durable intent; a possibly accepted POST is never replayed within the same slot. AIMS remains authoritative for deduplication, active-session reuse and bounded retry of the failed stage. Deploy the AIMS monthly recovery routes before this scheduler release. RAMS wakes at 21:00 only for an unsettled audit; it is not paused until a verified completion has settled and fresh readiness confirms idle. A completed Council report must contain all three report formats and source evidence, and the linked RAMS run must be terminal before later slots are suppressed. Missing verified completion after the final slot and overnight polling allowance emits a critical operational alert with a stable per-audit/month identity, at most three delivery attempts and a persisted delivery outcome. The alert does not start an audit or carry any prior-month mutations into the new month.
 
+### Optional Website Discovery provider evidence
+
+These additional jobs are absent from the registry by default. Each flag enables only its named lane. All slots use UTC (including during BST) and a 30-minute opening window; there is no late replay, backstop, or forced/manual dispatch. They do not modify the ordinary Council report schedule.
+
+| MAST flag (default off) | Provider | UTC slot |
+| --- | --- | --- |
+| `MAST_WEBSITE_DISCOVERY_SEO_RECURRING_ENABLED` | SEO Metrics API | Tuesday 20:15 |
+| `MAST_WEBSITE_DISCOVERY_SERPAPI_RECURRING_ENABLED` | SerpApi | Tuesday 21:15 |
+| `MAST_WEBSITE_DISCOVERY_OPENPAGERANK_RECURRING_ENABLED` | OpenPageRank | Wednesday 20:15 |
+| `MAST_WEBSITE_DISCOVERY_GOOGLE_INDEX_INSPECTION_RECURRING_ENABLED` | Search Console URL Inspection | Wednesday 21:15 |
+| `MAST_WEBSITE_DISCOVERY_CLOUDFLARE_CRAWLER_RECURRING_ENABLED` | Verified Cloudflare Bot Management evidence | Thursday 20:15 |
+| `MAST_WEBSITE_DISCOVERY_CLOUDFLARE_SELF_IDENTIFIED_RECURRING_ENABLED` | Cloudflare user-agent observations (not verified bot identity) | Monday 21:15 |
+| `MAST_WEBSITE_DISCOVERY_CLORO_RECURRING_ENABLED` | Cloro | Thursday 21:15 |
+
+MAST sends an exact provider and UTC date to `POST /ops/website-discovery/provider-recurring` at the configured HTTPS AIMS origin. It uses the existing `AIMS_API_KEY` bearer and the independent `MAST_WEBSITE_DISCOVERY_SCHEDULER_TOKEN` (32–256 visible ASCII characters, no spaces; configured as `WEBSITE_DISCOVERY_MAST_TOKEN` on AIMS). Set neither credentials nor flags merely because code was deployed. Enable a lane only after verifying its exact AIMS deployment, approved scope/provider access, read permission where required, and free allowance or applicable zero-cost entitlement. AIMS alone validates the private owner grant, provider eligibility and remaining budget; MAST sends no grant or vendor credentials.
+
+MAST durably consumes a slot before its one POST, never follows redirects and never retries a timeout, non-200 response or invalid receipt. AIMS is the cross-instance deduplication authority for the provider/UTC date. A valid `no_work` or `duplicate` receipt means the scheduler slot settled, not that a fresh observation was collected. Follow separate actions for verified provider data, coverage and the Council’s own report.
+
 MAST runs seven-day HIVE readiness/repository/provider checks plus weekly and monthly governance jobs. HIVE remains online continuously and scheduled HIVE jobs are readiness-gated before execution. Daily governance also verifies HIVE's authoritative `/v1/system/production-manager?force_refresh=true` state is `GREEN / ALLOW`. Retired `/v1/skills/*` routes are intentionally not scheduled. After the second-Friday AIMS audit completes, MAST triggers HIVE's asynchronous `/v1/repositories/refresh-all` workflow and polls `/v1/repositories/refresh-jobs/{job_id}` to terminal completion. A refresh is accepted as successful only when HIVE reports the exact governed catalogue (`HIVE`, `HIVE-UI`, `AIMS`, `AIMS-UI`, `RAMS`, `MAST`, `IRS`, `Website`), all eight results are complete, and none failed. Duplicate scheduler execution cannot start a second in-process refresh for the same job, and the monthly window is consumed after a terminal/transport failure so the expensive full-estate POST is not replayed every tick.
 
 ## Configuration

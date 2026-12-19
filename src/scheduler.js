@@ -1183,7 +1183,54 @@ export function buildRequestHeaders(job, runKey) {
     headers.authorization = `Bearer ${token}`;
   }
 
+  if (job.websiteDiscoveryRecurring) {
+    const token = envSecret("MAST_WEBSITE_DISCOVERY_SCHEDULER_TOKEN");
+    if (!/^[!-~]{32,256}$/.test(token || "") || !headers.authorization) {
+      throw new Error("Website Discovery scheduler credentials are not configured.");
+    }
+    headers["x-aims-website-scheduler-token"] = token;
+  }
+
   return headers;
+}
+
+function websiteDiscoveryDispatchBlocked(job, at, now, trigger, force) {
+  if (!job.websiteDiscoveryRecurring) return null;
+  if (force || !["scheduled", "scheduled-tick", "startup-tick"].includes(trigger)) return "scheduled-only";
+  if (!booleanEnv(job.websiteDiscoveryEnableEnv, false)) return "website-discovery-recurring-disabled";
+  if (at.toISOString().slice(0, 10) !== now.toISOString().slice(0, 10)
+    || !isTimedJobDue(job, at) || !isTimedJobDue(job, now)) return "outside-website-discovery-slot";
+  return null;
+}
+
+function websiteDiscoveryTransportReady(job) {
+  const target = new URL(job.url);
+  if (target.protocol !== "https:" || target.href !== aimsUrl("/ops/website-discovery/provider-recurring")) {
+    throw new Error("Website Discovery scheduler requires the fixed HTTPS AIMS endpoint.");
+  }
+  if (!stateBackendStatus().ready) throw new Error("Website Discovery scheduler state is unavailable.");
+}
+
+async function readWebsiteDiscoveryResponse(response) {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let output = "";
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return output + decoder.decode();
+      total += value.byteLength;
+      if (total > 4_096) {
+        await reader.cancel().catch(() => {});
+        throw new Error("Website Discovery scheduler response exceeded its receipt limit.");
+      }
+      output += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 async function fetchWithTimeout(url, options, timeoutMs) {
@@ -1486,6 +1533,11 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
 
   const startedAt = new Date();
   const runKey = buildRunKey(job, at);
+  const websiteDiscoveryBlock = websiteDiscoveryDispatchBlocked(job, at, startedAt, trigger, force);
+  if (websiteDiscoveryBlock) return {
+    job: job.id, group: job.group, ok: false, skipped: true, reason: websiteDiscoveryBlock, runKey, trigger,
+    startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), durationMs: 0, targetPath: job.targetPath,
+  };
   // A held occurrence is an explicit, durable no-op, not successful KDP
   // publication or a failure to retry. Even forced dispatch cannot bypass it.
   if (job.ownerHold === "kdp-kindle-acceptance-hold") {
@@ -1627,12 +1679,14 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
   // Resolve configuration before reserving a lane. Header validation may throw
   // (for example, when credentials are absent) and must not leak a reservation.
   const payload = buildPayload(job, at);
-  const headers = buildRequestHeaders(job, runKey);
+  // The Website Discovery job records a redacted, one-shot configuration failure
+  // through the usual result path (missing credentials must not cause a tick loop).
+  const headers = job.websiteDiscoveryRecurring ? null : buildRequestHeaders(job, runKey);
   runningJobs.add(job.id);
   if (job.executionLane) activeExecutionLanes.set(job.executionLane, job.id);
 
   const body = payload === undefined ? undefined : JSON.stringify(payload);
-  if (body !== undefined) {
+  if (headers && body !== undefined) {
     headers["content-type"] = "application/json; charset=utf-8";
   }
 
@@ -1665,9 +1719,16 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
       if (!gate.safe) return { job: job.id, group: job.group, ok: null, skipped: true, pending: true,
         reason: gate.reason, runKey, trigger, startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), durationMs: 0 };
     }
-    if ((job.monthlyAuditKind || job.oneOffAuditKind) && job.asyncStatus) {
+    if (job.websiteDiscoveryRecurring || ((job.monthlyAuditKind || job.oneOffAuditKind) && job.asyncStatus)) {
       state.lastRunKeys[job.id] = runKey;
       await saveState();
+    }
+    let requestHeaders = headers;
+    if (job.websiteDiscoveryRecurring) {
+      websiteDiscoveryTransportReady(job);
+      const expired = websiteDiscoveryDispatchBlocked(job, at, new Date(), trigger, force);
+      if (expired) throw new Error("Website Discovery scheduler window closed before dispatch.");
+      requestHeaders = { ...buildRequestHeaders(job, runKey), "content-type": "application/json; charset=utf-8" };
     }
     // Never blindly resend a POST whose transport response is uncertain:
     // provider writes may already have happened. GET probes remain retryable,
@@ -1681,6 +1742,7 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
     // headers can arrive even if the acknowledgement never finishes.
     const admissionBudget = job.asyncStatus?.boundAdmissionToCutoff ? asyncObservationBudget(job, new Date()) : null;
     const admissionSignal = admissionBudget ? AbortSignal.timeout(admissionBudget.timeoutMs) : null;
+    const requestSignal = job.websiteDiscoveryRecurring ? AbortSignal.timeout(30_000) : admissionSignal;
     const admissionDeadline = Object.assign(
       new Error(`${job.id} stopped awaiting admission at observer handoff; upstream outcome unverified`),
       { code: "async-admission-unverified" },
@@ -1690,29 +1752,30 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
     try {
       response = await fetchWithRetry(job.url, {
         method: job.method,
-        headers,
+        headers: requestHeaders,
         body,
-        redirect: "follow",
-        ...(admissionSignal ? { signal: admissionSignal } : {}),
+        redirect: job.websiteDiscoveryRecurring ? "error" : "follow",
+        ...(requestSignal ? { signal: requestSignal } : {}),
       }, requestConfig);
-      responseText = await response.text();
+      responseText = job.websiteDiscoveryRecurring ? await readWebsiteDiscoveryResponse(response) : await response.text();
     } catch (error) {
       if (admissionSignal?.aborted) throw admissionDeadline;
       throw error;
     }
-    const operationJob = response.ok ? await waitForAimsOperation(job, responseText) : null;
-    const asyncJob = response.ok ? await waitForConfiguredAsyncStatus(job, responseText) : null;
+    const httpOk = job.websiteDiscoveryRecurring ? response.status === 200 : response.ok;
+    const operationJob = httpOk ? await waitForAimsOperation(job, responseText) : null;
+    const asyncJob = httpOk ? await waitForConfiguredAsyncStatus(job, responseText) : null;
     const operationOk = !operationJob || (operationJob.status === "completed" && Number(operationJob.failures || 0) === 0);
     const asyncOk = !asyncJob || (
       (job.asyncStatus?.successStatuses || ["completed"]).includes(asyncJob.status)
       && asyncJob.terminalResponsePolicy?.ok !== false
     );
-    const responsePolicy = response.ok && operationOk && asyncOk
-      ? evaluateResponsePolicy(job.responsePolicy, responseText, { at: startedAt })
+    const responsePolicy = httpOk && operationOk && asyncOk
+      ? evaluateResponsePolicy(job.responsePolicy, responseText, { at: job.websiteDiscoveryRecurring ? at : startedAt })
       : { ok: true, checked: false, failures: [] };
-    const providerReportedFailure = response.ok && responseReportsFailure(responseText);
-    const jobOk = response.ok && operationOk && asyncOk && responsePolicy.ok && !providerReportedFailure;
-    const terminalSemanticFailure = response.ok && operationOk && asyncOk && !responsePolicy.ok;
+    const providerReportedFailure = httpOk && responseReportsFailure(responseText);
+    const jobOk = httpOk && operationOk && asyncOk && responsePolicy.ok && !providerReportedFailure;
+    const terminalSemanticFailure = httpOk && operationOk && asyncOk && !responsePolicy.ok;
     const finishedAt = new Date();
 
     const result = {
@@ -1720,9 +1783,9 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
       event: jobOk ? "job-finished" : "job-failed",
       ok: jobOk,
       status: response.status,
-      statusText: response.statusText,
-      retryNotBefore: retryNotBefore(response, finishedAt.getTime()),
-      responsePreview: (job.monthlyAuditKind || job.oneOffAuditKind) ? null : responseText.slice(0, 700),
+      statusText: job.websiteDiscoveryRecurring ? null : response.statusText,
+      retryNotBefore: job.websiteDiscoveryRecurring ? null : retryNotBefore(response, finishedAt.getTime()),
+      responsePreview: (job.monthlyAuditKind || job.oneOffAuditKind || job.websiteDiscoveryRecurring) ? null : responseText.slice(0, 700),
       operationJob,
       operationFailure: operationJob && !operationOk ? {
         status: operationJob.status,
@@ -1816,7 +1879,9 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
       ok: plannedHandoff ? null : false,
       ...(plannedHandoff ? { skipped: true, pending: true } : {}),
       errorName: error?.name || "Error",
-      errorMessage: error?.message || String(error),
+      errorMessage: job.websiteDiscoveryRecurring
+        ? "Website Discovery scheduler dispatch or receipt could not be verified."
+        : error?.message || String(error),
       ...(error?.code === "async-admission-unverified" ? { reason: error.code } : {}),
       ...(error?.code === "async-observation-timeout" ? {
         reason: error.code,
