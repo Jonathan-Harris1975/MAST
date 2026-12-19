@@ -1627,6 +1627,7 @@ const weekendNewsletterBackstops = [
 const websiteDiscoveryRecurringJobs = [
   { provider: "seo-metrics-api", flag: "MAST_WEBSITE_DISCOVERY_SEO_RECURRING_ENABLED", weekday: "tuesday", time: "20:15" },
   { provider: "cloro", flag: "MAST_WEBSITE_DISCOVERY_CLORO_RECURRING_ENABLED", weekday: "thursday", time: "21:15" },
+  { provider: "crawlgraph", flag: "MAST_WEBSITE_DISCOVERY_CRAWLGRAPH_RECURRING_ENABLED", weekday: "friday", time: "09:40" },
   { provider: "serpapi", flag: "MAST_WEBSITE_DISCOVERY_SERPAPI_RECURRING_ENABLED", weekday: "tuesday", time: "21:15" },
   { provider: "openpagerank", flag: "MAST_WEBSITE_DISCOVERY_OPENPAGERANK_RECURRING_ENABLED", weekday: "wednesday", time: "20:15" },
   { provider: "cloudflare-crawler", flag: "MAST_WEBSITE_DISCOVERY_CLOUDFLARE_CRAWLER_RECURRING_ENABLED", weekday: "thursday", time: "20:15" },
