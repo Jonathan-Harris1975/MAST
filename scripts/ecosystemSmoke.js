@@ -236,9 +236,9 @@ function productionManagerDiagnostics(body) {
   });
 }
 
-// A pending exact-deployment verification is not a failure to repair in code.
-// Retry only this explicitly evidenced transient state; never accept it as green.
-function pendingDeploymentOnly(body) {
+// A pending exact-release gate is not a failure to repair in code.
+// Retry only explicitly evidenced in-progress workflows/deployments; never accept HOLD as green.
+function pendingReleaseOnly(body) {
   const repos = body?.repositories;
   const summary = body?.summary;
   if (body?.state !== 'DEGRADED' || body?.release_decision !== 'HOLD'
@@ -253,12 +253,18 @@ function pendingDeploymentOnly(body) {
     const gate = repo.gate_evidence;
     const deployment = gate?.deployment;
     const workflows = gate?.required_workflows;
-    return repo.runtime_state === 'GREEN' && repo.health_status === 'healthy'
-      && repo.readiness_status === 'ready'
-      && deployment?.state === 'DEGRADED' && deployment?.status === 'pending'
-      && Number.isSafeInteger(deployment?.run_id)
-      && workflows && typeof workflows === 'object' && !Array.isArray(workflows)
-      && Object.values(workflows).every((result) => result?.state === 'GREEN');
+    if (repo.runtime_state !== 'GREEN' || repo.health_status !== 'healthy'
+      || repo.readiness_status !== 'ready' || !workflows || typeof workflows !== 'object'
+      || Array.isArray(workflows)) return false;
+    const pending = (result) => result?.state === 'DEGRADED' && result?.status === 'pending'
+      && Number.isSafeInteger(result?.run_id) && result.run_id > 0;
+    const results = Object.values(workflows);
+    if (!results.every((result) => result?.state === 'GREEN' || pending(result))) return false;
+    const pendingWorkflow = results.some(pending);
+    // The deployment workflow may not exist yet while its required checks are running.
+    // Missing deployment with no observed pending check remains a failed smoke.
+    return pending(deployment) || (pendingWorkflow && (deployment?.state === 'GREEN'
+      || (deployment?.state === 'DEGRADED' && deployment?.status === 'missing')));
   });
 }
 
@@ -426,10 +432,10 @@ async function main() {
         );
         lastProductionManagerBody = productionManager.body;
         if (lastProductionManagerBody?.state === 'GREEN' && lastProductionManagerBody?.release_decision === 'ALLOW') break;
-        if (attempt === 3 || !pendingDeploymentOnly(lastProductionManagerBody)) {
+        if (attempt === 3 || !pendingReleaseOnly(lastProductionManagerBody)) {
           throw new Error(`Readiness predicate was false for ${productionManagerUrl}`);
         }
-        console.log(`note - deployment verification pending; bounded readiness refresh ${attempt + 1}/3`);
+        console.log(`note - release verification pending; bounded readiness refresh ${attempt + 1}/3`);
         await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
     } catch (error) {

@@ -430,3 +430,42 @@ test('smoke does not retry deployment pending alongside a failed required workfl
   assert.equal(result.code, 1);
   assert.equal(result.productionManagerRequests, 1);
 });
+
+function pendingCiBody() {
+  const body = pendingDeploymentBody();
+  body.repositories[1].gate_evidence = {
+    required_workflows: {
+      CI: { state: 'DEGRADED', status: 'pending', run_id: 456 },
+      CodeQL: { state: 'GREEN', status: 'success', run_id: 457 },
+    },
+    deployment: { state: 'DEGRADED', status: 'missing' },
+  };
+  return body;
+}
+
+test('smoke retries pending required CI before deployment exists, then requires GREEN/ALLOW', async () => {
+  const result = await exerciseSmoke({ workerMode: true,
+    productionManagerBodies: [pendingCiBody(), pendingDeploymentBody(), { state: 'GREEN', release_decision: 'ALLOW' }] });
+  assert.equal(result.code, 0, result.stderr || result.stdout);
+  assert.equal(result.productionManagerRequests, 3);
+  assert.equal(result.mutationRequests, 0);
+});
+
+test('smoke exhausts its bounded refreshes when required CI stays pending', async () => {
+  const result = await exerciseSmoke({ workerMode: true, productionManagerBody: pendingCiBody() });
+  assert.equal(result.code, 1);
+  assert.equal(result.productionManagerRequests, 3);
+});
+
+test('smoke fails closed for missing deployment without pending CI or unidentified pending CI', async () => {
+  for (const ci of [{ state: 'GREEN', status: 'success', run_id: 456 },
+    { state: 'DEGRADED', status: 'pending' },
+    { state: 'DEGRADED', status: 'missing' },
+    { state: 'BLOCKED', status: 'failure', run_id: 456 }]) {
+    const body = pendingCiBody();
+    body.repositories[1].gate_evidence.required_workflows.CI = ci;
+    const result = await exerciseSmoke({ workerMode: true, productionManagerBody: body });
+    assert.equal(result.code, 1);
+    assert.equal(result.productionManagerRequests, 1);
+  }
+});
