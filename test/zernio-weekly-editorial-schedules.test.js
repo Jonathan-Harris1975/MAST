@@ -20,8 +20,15 @@ test("MAST schedules independent Monday mini-series and Thursday podcast promoti
     assert.equal(job.targetPath, path);
     assert.equal(job.asyncStatus.statusPath, `/zernio/jobs/${lane}/{id}`);
     assert.equal(job.asyncStatus.statusField, "status");
-    assert.equal(job.asyncStatus.terminalResponsePolicy.checks[0].path, "result.ok");
-    assert.equal(job.asyncStatus.terminalResponsePolicy.checks[0].value, true);
+    const terminalCheck = job.asyncStatus.terminalResponsePolicy.checks[0];
+    if (lane === "weekly-mini-series") {
+      assert.equal(terminalCheck.type, "optionalEditorialNoWork");
+      assert.equal(terminalCheck.path, "result");
+      assert.equal(terminalCheck.outcome, "no-suitable-topic");
+    } else {
+      assert.equal(terminalCheck.path, "result.ok");
+      assert.equal(terminalCheck.value, true);
+    }
     assert.equal(job.requestRetries, 0);
     assert.equal(job.consumeFailureWindow, true);
     assert.equal(job.schedule.catchUpMinutes, day === "thursday" ? 120 : 150);
