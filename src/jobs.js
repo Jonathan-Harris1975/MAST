@@ -653,8 +653,19 @@ const zernioWeeklyEditorialJobs = [
     pendingStatuses: ["queued", "running", "accepted"],
     failureStatuses: ["failed"],
     terminalResponsePolicy: { checks: [
-      { type: "equals", path: "result.ok", value: true,
-        message: "Standalone Zernio weekly editorial job did not pass its source and publication checks." },
+      ...(lane === "weekly-mini-series"
+        ? [{
+            type: "optionalEditorialNoWork",
+            path: "result",
+            lane: "weekly-mini-series",
+            outcome: "no-suitable-topic",
+            reasons: ["research-panel-skip", "research-threshold-not-met", "mini-series-no-suitable-topic"],
+            message: "Mini-series must either pass its source and publication checks or record an evidence-backed no-work decision.",
+          }]
+        : [{
+            type: "equals", path: "result.ok", value: true,
+            message: "Standalone Zernio weekly editorial job did not pass its source and publication checks.",
+          }]),
       ...(lane === "podcast-thursday-promo" ? [
         { type: "equals", path: "result.scheduleVerification.accepted", value: true,
           message: "Thursday promotion lacks a confirmed receipt for every account." },
