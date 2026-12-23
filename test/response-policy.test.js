@@ -76,3 +76,32 @@ test("arrayKeySetEquals requires the exact governed repository catalogue", () =>
   assert.equal(missing.ok, false);
   assert.equal(duplicate.ok, false);
 });
+
+
+test("optional mini-series accepts only an explicit evidence-backed no-work outcome", () => {
+  const policy = { checks: [{
+    type: "optionalEditorialNoWork",
+    path: "result",
+    lane: "weekly-mini-series",
+    outcome: "no-suitable-topic",
+    reasons: ["research-panel-skip", "research-threshold-not-met", "mini-series-no-suitable-topic"],
+  }] };
+  const noWork = {
+    ok: false,
+    confirmed: false,
+    skipped: true,
+    lane: "weekly-mini-series",
+    outcome: "no-suitable-topic",
+    reason: "research-panel-skip",
+    scheduledCount: 0,
+    researchAttempts: [{ kind: "evergreen", sourceCount: 4 }],
+    posts: [],
+  };
+  const evaluate = (result) => evaluateResponsePolicy(policy, JSON.stringify({ result }));
+  assert.equal(evaluate({ ...noWork }).ok, true);
+  assert.equal(evaluate({ ok: true, confirmed: true, scheduledCount: 3, posts: [{ id: "part-1" }] }).ok, true);
+  assert.equal(evaluate({ ...noWork, outcome: "search-unavailable" }).ok, false);
+  assert.equal(evaluate({ ...noWork, scheduledCount: 1 }).ok, false);
+  assert.equal(evaluate({ ...noWork, researchAttempts: [] }).ok, false);
+  assert.equal(evaluate({ ...noWork, reason: "provider-timeout" }).ok, false);
+});
