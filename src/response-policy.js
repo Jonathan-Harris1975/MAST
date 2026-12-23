@@ -95,6 +95,30 @@ export function evaluateResponsePolicy(policy, responseText, { at = new Date() }
       continue;
     }
 
+    if (check?.type === "optionalEditorialNoWork") {
+      const outcome = valueAtPath(payload, check.path);
+      const completed = outcome?.ok === true;
+      const noWork = outcome?.ok === false
+        && outcome?.skipped === true
+        && outcome?.confirmed === false
+        && outcome?.lane === check.lane
+        && outcome?.outcome === check.outcome
+        && outcome?.scheduledCount === 0
+        && Array.isArray(outcome?.researchAttempts)
+        && outcome.researchAttempts.length > 0
+        && Array.isArray(outcome?.posts)
+        && outcome.posts.length === 0
+        && (check.reasons || []).includes(outcome?.reason);
+      if (!completed && !noWork) failures.push({
+        type: check.type,
+        path: check.path,
+        actual: outcome,
+        message: check.message || "Optional editorial job did not complete or record an allowed no-work decision.",
+      });
+      else observations.push({ type: check.type, outcome: noWork ? "editorial-no-work" : "completed" });
+      continue;
+    }
+
     if (check?.type === "equals") {
       const actual = valueAtPath(payload, check.path);
       if (actual !== check.value) failures.push({
