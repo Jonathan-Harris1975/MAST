@@ -268,6 +268,12 @@ test("Blotato first and late backstops are weekday-only, idempotent and verify t
 });
 
 test("Blotato backstops fail closed without every platform's confirmed, identifiable receipt", () => {
+  const miniSeries = baseJobs.find((job) => job.id === "zernio-weekly-mini-series");
+  assert.equal(miniSeries.asyncStatus.terminalResponsePolicy.checks[0].type, "optionalEditorialNoWork");
+  assert.equal(miniSeries.asyncStatus.terminalResponsePolicy.checks[0].outcome, "no-suitable-topic");
+  assert.deepEqual(miniSeries.asyncStatus.terminalResponsePolicy.checks[0].reasons,
+    ["research-panel-skip", "research-threshold-not-met", "mini-series-no-suitable-topic"]);
+
   const policy = baseJobs.find((job) => job.id === "blotato-wednesday-pm-backstop").asyncStatus.terminalResponsePolicy;
   const complete = [
     { platform: "youtube", confirmed: true, postSubmissionId: "yt-post" },
