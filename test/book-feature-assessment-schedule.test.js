@@ -13,7 +13,10 @@ test("Book Feature assessment is registered separately and inactive until its de
   assert.equal(job.targetPath, "/outreach/book-feature/run");
   assert.equal(job.schedule.type, "manual");
   assert.equal(job.asyncStatus.statusPath, "/outreach/book-feature/jobs/run/{id}");
+  assert.equal(job.asyncStatus.terminalResponsePolicy.checks[1].path, "result.dispatched");
   assert.equal(job.asyncStatus.terminalResponsePolicy.checks[1].value, 0);
+  assert.equal(job.asyncStatus.terminalResponsePolicy.checks[2].path, "result.queued");
+  assert.equal(job.asyncStatus.terminalResponsePolicy.checks[2].value, 0);
 });
 
 test("enabled Book Feature uses the Europe/London Tuesday and Thursday 09:00 clock", async () => {
