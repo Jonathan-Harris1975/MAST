@@ -222,6 +222,7 @@ const bookFeatureAssessment = aimsPostJob({
     terminalResponsePolicy: { checks: [
       { type: "equals", path: "result.ok", value: true, message: "Book Feature assessment did not complete." },
       { type: "equals", path: "result.dispatched", value: 0, message: "Assessment must not dispatch outreach." },
+      { type: "equals", path: "result.queued", value: 0, message: "Assessment must not queue outreach." },
     ] },
   },
 });
