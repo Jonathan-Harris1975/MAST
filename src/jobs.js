@@ -248,7 +248,17 @@ const controlledOutreachAcceptanceJobs = [
     description: "Assess one approved-inbox Book Feature test; never send to prospects.",
     schedule: controlledOutreachSchedule(bookFeatureAssessment, ["tuesday", "thursday"]),
     targetPath: "/outreach/book-feature/controlled-assessment", authEnv: "AIMS_API_KEY", requiredServices: ["aims"],
-    asyncStatus: bookFeatureAssessment.asyncStatus,
+    // AIMS alone admits the versioned approved inbox. A successful controlled
+    // assessment may queue exactly one item, but cannot dispatch it itself.
+    // Keep the ordinary assessment's zero-queue contract unchanged.
+    asyncStatus: {
+      ...bookFeatureAssessment.asyncStatus,
+      terminalResponsePolicy: { checks: [
+        { type: "equals", path: "result.ok", value: true, message: "Controlled Book Feature assessment did not complete." },
+        { type: "equals", path: "result.dispatched", value: 0, message: "Controlled assessment must not dispatch outreach." },
+        { type: "oneOf", path: "result.queued", values: [0, 1], message: "Controlled assessment must queue at most one approved-inbox item." },
+      ] },
+    },
   }),
 ];
 

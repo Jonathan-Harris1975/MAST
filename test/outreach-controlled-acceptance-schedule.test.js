@@ -32,7 +32,14 @@ test("controlled Outreach assessment does not require enabling normal campaign j
         assert.equal(regular.schedule.type, enabled === "true" ? "weekly" : "manual");
         assert.deepEqual(job.schedule, control === "false" || enabled === "true" ? { type: "manual" } :
           { type: "weekly", days, time: "09:05", timezone: "Europe/London", catchUpMinutes: 115 });
-        assert.deepEqual(job.asyncStatus, regular.asyncStatus);
+        if (id === "book-feature-controlled-acceptance") {
+          const { terminalResponsePolicy: controlledPolicy, ...controlledPolling } = job.asyncStatus;
+          const { terminalResponsePolicy: ordinaryPolicy, ...ordinaryPolling } = regular.asyncStatus;
+          assert.deepEqual(controlledPolling, ordinaryPolling);
+          assert.notDeepEqual(controlledPolicy, ordinaryPolicy);
+        } else {
+          assert.deepEqual(job.asyncStatus, regular.asyncStatus);
+        }
       }
     }
   } finally {
