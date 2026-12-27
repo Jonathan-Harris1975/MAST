@@ -1524,14 +1524,14 @@ const hiveRepositoryMonthlyRefresh = hiveJob({
   },
 });
 
-// A daily, idempotent recovery check fills only absent repository snapshots.
-// A fully registered estate never runs an LLM or downloads archives for this job.
+// A daily bootstrap fills missing snapshots; HIVE can also claim one overdue
+// monthly recovery using durable evidence, without repeating covered repositories.
 const hiveRepositorySnapshotBootstrap = hiveJob({
   id: "hive-repository-snapshot-bootstrap",
   group: "hive-repositories",
-  description: "Recover missing governed HIVE repository snapshots independently of monthly audit success.",
+  description: "Recover missing governed HIVE repository snapshots and bounded overdue monthly refreshes.",
   schedule: { type: "weekly", days: EVERY_DAY, time: "08:05", timezone: LOCAL_TIME_ZONE, catchUpMinutes: HIVE_DAILY_CATCH_UP_MINUTES },
-  targetPath: "/v1/repositories/refresh-all?missing_only=true",
+  targetPath: "/v1/repositories/refresh-all?missing_only=true&recover_overdue=true",
   method: "POST",
   requestRetries: 0,
   consumeFailureWindow: true,
