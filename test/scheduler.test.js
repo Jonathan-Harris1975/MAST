@@ -1009,7 +1009,7 @@ test("HIVE missing snapshot bootstrap is idempotent, independent and bounded", (
   assert.deepEqual(bootstrap.schedule.days, ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]);
   assert.equal(bootstrap.schedule.type, "weekly");
   assert.equal(bootstrap.schedule.time, "08:05");
-  assert.equal(bootstrap.targetPath, "/v1/repositories/refresh-all?missing_only=true");
+  assert.equal(bootstrap.targetPath, "/v1/repositories/refresh-all?missing_only=true&recover_overdue=true");
   assert.equal(bootstrap.authEnv, "HIVE_ADMIN_BEARER_TOKEN");
   assert.deepEqual(bootstrap.requiredServices, ["hive"]);
   assert.equal(bootstrap.requestRetries, 0);
