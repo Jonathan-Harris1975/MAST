@@ -5,6 +5,11 @@ on: # zizmor: ignore[dangerous-triggers] guarded to successful same-repository m
     workflows: ["MAST CI"]
     types: [completed]
   workflow_dispatch:
+    inputs:
+      expected_deployment_sha:
+        description: Exact main SHA for bounded autonomous verification
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -26,6 +31,18 @@ jobs:
     environment: Koyeb
     timeout-minutes: 20
     steps:
+      - name: Reject superseded autonomous verification
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.expected_deployment_sha != '' }}
+        env:
+          EXPECTED_RECOVERY_SHA: ${{ inputs.expected_deployment_sha }}
+          SELECTED_MAIN_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_RECOVERY_SHA" =~ ^[a-f0-9]{40}$ ]]
+          test "$EXPECTED_RECOVERY_SHA" = "$SELECTED_MAIN_SHA"
+          current_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq '.object.sha')"
+          test "$EXPECTED_RECOVERY_SHA" = "$current_sha"
       - name: Resolve Koyeb service from Environment or repository
         env:
           KOYEB_SERVICE: ${{ vars.KOYEB_SERVICE }}
@@ -200,3 +217,4 @@ jobs:
             --head "$branch" \
             --title "revert: Renovate PR #${pr_number} after failed deployment validation" \
             --body-file /tmp/revert-body.md
+
