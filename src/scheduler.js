@@ -17,7 +17,7 @@ const CLEANUP_FAILURE_CODES = new Set([
 ]);
 const CLEANUP_FAILURE_STAGES = new Set([
   "configuration", "mailbox_cleanup", "mailbox_operation", "tls_connect", "greeting",
-  "login", "list", "select", "uid", "expunge", "logout",
+  "login", "list", "select", "uid_search", "uid_store", "expunge", "logout",
 ]);
 
 // --- Service lifecycle model -------------------------------------------------------
