@@ -3,7 +3,7 @@ import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3
 import { dirname } from "node:path";
 import { setTimeout as abortableSleep } from "node:timers/promises";
 import { jobs, LOCAL_TIME_ZONE, SERVICE_NAME, USER_AGENT, koyebServiceUrl, WEBSITE_170_ONE_OFF_ID, WEBSITE_170_ONE_OFF_DATE } from "./jobs.js";
-import { aimsUrl } from "./service-origins.js";
+import { aimsUrl, ramsUrl } from "./service-origins.js";
 import { publishingRecoverySignal } from "./publishing-recovery-signal.js";
 import { sendOperationalEvent } from "./alerts.js";
 import { evaluateResponsePolicy } from "./response-policy.js";
@@ -37,7 +37,7 @@ const SERVICE_LIFECYCLE_CONFIG = {
   rams: {
     serviceIdEnv: "KOYEB_SERVICE_ID_RAMS",
     healthUrlEnv: "RAMS_HEALTH_URL",
-    healthUrlFallback: "https://static-helaina-jonathanharris-6df5d241.koyeb.app/livez",
+    healthPath: "/livez",
   },
   hive: {
     serviceIdEnv: "KOYEB_SERVICE_ID_HIVE",
@@ -791,6 +791,15 @@ export function serviceHealthUrl(serviceKey) {
   const config = SERVICE_LIFECYCLE_CONFIG[serviceKey];
   if (!config) return "";
   if (serviceKey === "aims") return aimsUrl(config.healthPath);
+  if (serviceKey === "rams") {
+    const target = ramsUrl(config.healthPath);
+    const override = String(process.env.RAMS_HEALTH_URL || "").trim();
+    if (process.env.RAMS_PRIVATE_MESH === "true" || process.env.RAMS_BASE_URL) {
+      if (override && override !== target) throw new Error("RAMS_HEALTH_URL conflicts with canonical RAMS_BASE_URL");
+      return target;
+    }
+    return override || target;
+  }
   const configured = String(process.env[config.healthUrlEnv] || "").trim();
   return configured || config.healthUrlFallback;
 }
@@ -799,7 +808,7 @@ async function pingServiceHealth(serviceKey) {
   const url = serviceHealthUrl(serviceKey);
   if (!url) return { ok: false, reason: "health-url-not-configured" };
   try {
-    const response = await fetchWithTimeout(url, { method: "GET", headers: { "user-agent": USER_AGENT } }, CONFIG.serviceHealthProbeTimeoutMs);
+    const response = await fetchWithTimeout(url, { method: "GET", headers: { "user-agent": USER_AGENT }, ...(serviceKey === "rams" ? { redirect: "error" } : {}) }, CONFIG.serviceHealthProbeTimeoutMs);
     return { ok: response.ok, httpStatus: response.status };
   } catch (error) {
     return { ok: false, reason: error?.name || "fetch-error" };
@@ -811,7 +820,7 @@ export async function ramsPauseReadiness(fetchImpl = fetchWithTimeout) {
   const url = serviceHealthUrl("rams");
   if (!url) return { safe: false, reason: "rams-health-unconfigured" };
   try {
-    const response = await fetchImpl(url, { method: "GET", headers: { "user-agent": USER_AGENT } }, CONFIG.serviceHealthProbeTimeoutMs);
+    const response = await fetchImpl(url, { method: "GET", headers: { "user-agent": USER_AGENT }, redirect: "error" }, CONFIG.serviceHealthProbeTimeoutMs);
     if (!response.ok) return { safe: false, reason: "rams-health-unavailable" };
     const payload = await response.json();
     const state = payload?.lifecycle?.state;
@@ -1754,7 +1763,7 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
         method: job.method,
         headers: requestHeaders,
         body,
-        redirect: job.websiteDiscoveryRecurring ? "error" : "follow",
+        redirect: job.websiteDiscoveryRecurring || job.serviceOrigin === "rams" ? "error" : "follow",
         ...(requestSignal ? { signal: requestSignal } : {}),
       }, requestConfig);
       responseText = job.websiteDiscoveryRecurring ? await readWebsiteDiscoveryResponse(response) : await response.text();

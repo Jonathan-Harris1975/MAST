@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { aimsBaseUrl } from "../src/service-origins.js";
+import { aimsBaseUrl, ramsBaseUrl } from "../src/service-origins.js";
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 // HIVE bounds its exact-head refresh at 40 seconds; keep margin for the HTTP response.
@@ -287,7 +287,9 @@ async function main() {
     await readAcceptanceSchedule(expectedSha);
   }
   const aimsApiBase = configuredBaseUrl('AIMS_BASE_URL', aimsBaseUrl());
-  const ramsBase = configuredBaseUrl('RAMS_BASE_URL', 'https://static-helaina-jonathanharris-6df5d241.koyeb.app');
+  const ramsBase = process.env.ECOSYSTEM_SMOKE_ALLOW_HTTP === 'true' && process.env.RAMS_PRIVATE_MESH !== 'true'
+    ? configuredBaseUrl('RAMS_BASE_URL', ramsBaseUrl({}))
+    : new URL(ramsBaseUrl());
   const hiveApiBase = configuredBaseUrl('HIVE_BASE_URL', 'https://liable-loreen-jonathanharris-57884580.koyeb.app');
   const hiveUiBase = workerMode ? null : configuredBaseUrl('HIVE_UI_BASE_URL');
   const configuredAimsUiBase = !workerMode && process.env.AIMS_UI_BASE_URL?.trim()

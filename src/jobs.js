@@ -1,4 +1,4 @@
-import { aimsUrl } from "./service-origins.js";
+import { aimsUrl, ramsUrl } from "./service-origins.js";
 
 export const SERVICE_NAME = "MAST";
 export const LOCAL_TIME_ZONE = "Europe/London";
@@ -1093,8 +1093,8 @@ const ramsJobs = [
     description: "Check RAMS liveness manually without bearer auth.",
     schedule: { type: "manual" },
     urlEnv: null,
-    fallbackUrl: "https://static-helaina-jonathanharris-6df5d241.koyeb.app/health",
-    targetUrl: "https://static-helaina-jonathanharris-6df5d241.koyeb.app/health",
+    fallbackUrl: ramsUrl("/health"),
+    targetUrl: ramsUrl("/health"),
     targetPath: "/health",
   }),
   getJob({
@@ -1103,8 +1103,8 @@ const ramsJobs = [
     description: "Check authenticated RAMS dependency readiness before triggering remediation.",
     schedule: { type: "manual" },
     urlEnv: null,
-    fallbackUrl: "https://static-helaina-jonathanharris-6df5d241.koyeb.app/readiness",
-    targetUrl: "https://static-helaina-jonathanharris-6df5d241.koyeb.app/readiness",
+    fallbackUrl: ramsUrl("/readiness"),
+    targetUrl: ramsUrl("/readiness"),
     targetPath: "/readiness",
     authEnv: "RMS_API_KEY",
   }),
@@ -1114,8 +1114,8 @@ const ramsJobs = [
     description: "Manual RAMS On-Brand remediation recovery control. Normal audit remediation is triggered by AIMS in sequence.",
     schedule: { type: "manual" },
     urlEnv: null,
-    fallbackUrl: "https://static-helaina-jonathanharris-6df5d241.koyeb.app/rebuild/on-brand/run",
-    targetUrl: "https://static-helaina-jonathanharris-6df5d241.koyeb.app/rebuild/on-brand/run",
+    fallbackUrl: ramsUrl("/rebuild/on-brand/run"),
+    targetUrl: ramsUrl("/rebuild/on-brand/run"),
     targetPath: "/rebuild/on-brand/run",
     authEnv: "RMS_API_KEY",
   }),
@@ -1125,12 +1125,12 @@ const ramsJobs = [
     description: "Manual RAMS On-Brand report recovery control. Normal audit reporting is orchestrated by AIMS.",
     schedule: { type: "manual" },
     urlEnv: null,
-    fallbackUrl: "https://static-helaina-jonathanharris-6df5d241.koyeb.app/reports/on-brand/latest",
-    targetUrl: "https://static-helaina-jonathanharris-6df5d241.koyeb.app/reports/on-brand/latest",
+    fallbackUrl: ramsUrl("/reports/on-brand/latest"),
+    targetUrl: ramsUrl("/reports/on-brand/latest"),
     targetPath: "/reports/on-brand/latest",
     authEnv: "RMS_API_KEY",
   }),
-];
+].map(job => ({ ...job, serviceOrigin: "rams" }));
 
 // --- Koyeb power management -------------------------------------------------------
 //
