@@ -593,6 +593,76 @@ test("failed one.com mailbox cleanup is retried within the same schedule window"
   }
 });
 
+test("scheduled mailbox cleanup retains redacted results and retries only confirmed temporary provider failures", async () => {
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), "mast-mailbox-receipt-"));
+  const accountKeys = ["info", "admin", "newsletter"];
+  const accounts = accountKeys.map((accountKey) => ({
+    accountKey, address: "private@example.invalid", ok: true, deletedMessages: 0,
+    folders: ["trash", "spam"].map((role) => ({ role, mailbox: "private-folder-name", deletedMessages: 0 })),
+  }));
+  const receipt = (reportedAccounts) => ({
+    provider: "one.com", permanent: true, accountsTotal: 3,
+    accountsSucceeded: reportedAccounts.filter((account) => account.ok).length,
+    ok: reportedAccounts.length === 3 && reportedAccounts.every((account) => account.ok),
+    accounts: reportedAccounts,
+  });
+  let payload;
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(payload));
+  });
+  await listen(server);
+  const savedEnv = Object.fromEntries(["AIMS_API_KEY", "MAST_STATE_BACKEND", "STATE_FILE"].map((key) => [key, process.env[key]]));
+  try {
+    process.env.AIMS_API_KEY = "test-token";
+    process.env.MAST_STATE_BACKEND = "local";
+    process.env.STATE_FILE = path.join(tempDir, "state.json");
+    const { runJob, getStatus } = await import(`../src/scheduler.js?mailbox-receipt=${Date.now()}`);
+    const job = { ...baseJobs.find((item) => item.id === "onecom-mailbox-cleanup"), url: `http://127.0.0.1:${server.address().port}` };
+    const at = new Date("2026-12-28T12:00:00Z");
+    const trigger = "scheduled-tick";
+    payload = receipt([accounts[0], { ...accounts[1], ok: false, failure: { code: "onecom_imap_failed", stage: "select", retryable: true } }, accounts[2]]);
+    const failed = await runJob(job, { at, trigger });
+    assert.equal(failed.ok, false);
+    const saved = (await getStatus()).state;
+    assert.equal(saved.lastRunKeys[job.id], undefined);
+    assert.deepEqual(saved.recentResults[0].mailboxCleanupOutcome.accounts[1], {
+      accountKey: "admin", ok: false, code: "onecom_imap_failed", stage: "select", retryable: true,
+    });
+    assert.equal(failed.responsePreview, null);
+    assert.doesNotMatch(JSON.stringify(saved.recentResults[0]), /private@example|private-folder-name/);
+    const pacingState = { ...saved, recentResults: [{ ...saved.recentResults[0], finishedAt: at.toISOString() }] };
+    assert.equal(jobScheduleDue(job, new Date("2026-12-28T12:04:59Z"), pacingState), false);
+    assert.equal(jobScheduleDue(job, new Date("2026-12-28T12:05:00Z"), pacingState), true);
+    assert.equal(jobScheduleDue(job, new Date("2026-12-28T15:00:00Z"), pacingState), false);
+
+    payload = receipt(accounts);
+    const recovered = await runJob(job, { at, trigger });
+    assert.equal(recovered.ok, true);
+    assert.equal((await getStatus()).state.lastRunKeys[job.id], recovered.runKey);
+    assert.deepEqual(JSON.parse(await (await import("node:fs/promises")).readFile(process.env.STATE_FILE, "utf8")).mailboxCleanupLastScheduledRun.mailboxCleanupOutcome.accounts,
+      accountKeys.map((accountKey) => ({ accountKey, ok: true, trashDeleted: 0, spamDeleted: 0 })));
+    assert.equal((await runJob(job, { at, trigger })).skipped, true);
+
+    for (const [day, rejectedPayload] of [
+      ["2027-01-04", receipt(accounts.slice(0, 2))],
+      ["2027-01-11", receipt([accounts[0], { ...accounts[1], ok: false, failure: { code: "email_cleanup_special_use_folders_unresolved", retryable: false } }, accounts[2]])],
+      ["2027-01-18", receipt([accounts[0], { ...accounts[1], folders: [{ role: "archive", deletedMessages: 0 }, accounts[1].folders[1]] }, accounts[2]])],
+    ]) {
+      payload = rejectedPayload;
+      const rejected = await runJob(job, { at: new Date(`${day}T12:00:00Z`), trigger });
+      assert.equal(rejected.ok, false);
+      assert.equal((await getStatus()).state.lastRunKeys[job.id], rejected.runKey);
+    }
+  } finally {
+    for (const [key, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    await close(server);
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
 test("Comms Hub full housekeeping stays on day one with a strict response contract", () => {
   const job = baseJobs.find((item) => item.id === "comms-hub-monthly-housekeeping");
   assert.ok(job);
