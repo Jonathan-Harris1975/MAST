@@ -42,3 +42,30 @@ export function aimsUrl(targetPath) {
   }
   return url.toString();
 }
+
+// RAMS may use Koyeb's encrypted service mesh only on an explicitly selected
+// internal RAMS origin. Never relax the general HTTPS requirement.
+export const DEFAULT_RAMS_BASE_URL = "https://static-helaina-jonathanharris-6df5d241.koyeb.app";
+
+export function ramsBaseUrl(env = process.env) {
+  const raw = String(env.RAMS_BASE_URL || DEFAULT_RAMS_BASE_URL).trim().replace(/\/+$/, "");
+  const mesh = env.RAMS_PRIVATE_MESH === "true";
+  if (mesh && !env.RAMS_BASE_URL) throw new Error("RAMS_PRIVATE_MESH requires RAMS_BASE_URL");
+  let url;
+  try { url = new URL(raw); } catch { throw new Error("RAMS_BASE_URL must be an absolute service origin"); }
+  if (url.username || url.password || url.pathname !== "/" || url.search || url.hash ||
+      raw !== url.origin) throw new Error("RAMS_BASE_URL must be a canonical service origin");
+  if (mesh) {
+    if (!/^http:\/\/rams\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.internal:8000$/.test(raw))
+      throw new Error("RAMS_PRIVATE_MESH requires the provisioned RAMS internal service on port 8000");
+  } else if (url.protocol !== "https:") {
+    throw new Error("RAMS_BASE_URL must use HTTPS unless the RAMS private mesh is explicitly selected");
+  }
+  return url.origin;
+}
+
+export function ramsUrl(path, env = process.env) {
+  if (!/^\/[a-zA-Z0-9/_-]+$/.test(path) || path.startsWith("//"))
+    throw new Error("RAMS paths must be fixed root-relative paths");
+  return ramsBaseUrl(env) + path;
+}
