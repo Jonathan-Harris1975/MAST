@@ -1,0 +1,79 @@
+// Restart-safe private RAMS power protocol. All provider mutations are one-shot
+// and preceded by a durable intent. Unknown POST outcomes are reconciled only by GET.
+import { randomUUID } from "node:crypto";
+
+const pending = reason => ({ ok: false, pending: true, reason });
+const done = state => ({ ok: true, pending: false, state });
+
+export async function advanceRamsPower(action, intent, io) {
+  if (!["pause", "resume", "observe-resume"].includes(action)) throw new Error("invalid RAMS power action");
+  const provider = await io.provider();
+  const status = provider.status;
+  if (action === "pause") {
+    if (intent?.phase === "resume_sent") return pending("resume-in-progress");
+    if (status === "PAUSED") {
+      if (intent?.phase === "pause_sent") await io.persist({ ...intent, phase: "paused" });
+      return done("standby");
+    }
+    if (intent?.phase === "pause_sent" || intent?.phase === "paused") return pending("pause-outcome-unverified");
+    if (status !== "HEALTHY") return pending("provider-not-healthy");
+    const current = await io.gate();
+    if (!current.dependenciesReady || (current.state === "idle" && !(await io.ready())))
+      return pending("authenticated-readiness-unverified");
+    if (!intent) {
+      if (current.state !== "idle") return pending("power-gate-not-idle");
+      intent = { phase: "fencing", token: randomUUID().replaceAll("-", ""), bootId: current.currentBootId };
+      await io.persist(intent);
+    }
+    if (intent.phase !== "fencing" || current.currentBootId !== intent.bootId)
+      return pending("fence-boot-or-intent-changed");
+    if (current.state !== "idle" && !(current.state === "drain" && current.token === intent.token))
+      return pending("foreign-work-or-drain-held");
+    const acquired = await io.change("acquire", intent.token, intent.bootId);
+    if (!acquired?.safe || acquired.token !== intent.token || acquired.currentBootId !== intent.bootId) {
+      // Only a verified negative gate read permits abandoning an unsubmitted intent.
+      const check = await io.gate();
+      if (check.state === "idle" || check.state === "work") await io.persist(null);
+      return pending("durable-idle-not-certified");
+    }
+    intent = { ...intent, phase: "pause_sent" };
+    await io.persist(intent);
+    await io.send("pause", intent); // one POST, even on 5xx or lost response
+    return pending("pause-awaiting-provider");
+  }
+
+  // Resume is driven by the control plane, not a cached online state or liveness.
+  if (status === "PAUSED") {
+    if (action === "observe-resume") return done("standby");
+    if (intent?.phase === "resume_sent") return pending("resume-outcome-unverified");
+    const observedDeployment = provider.latest_deployment_id || provider.active_deployment_id || "";
+    if (!intent?.token && !/^[a-f0-9-]{36}$/.test(observedDeployment))
+      return pending("paused-deployment-identity-unverified");
+    const next = { ...intent, phase: "resume_sent", observedDeployment };
+    await io.persist(next);
+    await io.send("resume", next);
+    return pending("resume-awaiting-provider");
+  }
+  if (status !== "HEALTHY") return pending("resume-awaiting-provider");
+  if (intent?.phase === "pause_sent") return pending("prior-pause-not-settled");
+  const current = await io.gate();
+  if (!current.dependenciesReady) return pending("authenticated-readiness-unverified");
+  if (current.state === "drain") {
+    if (!intent?.token || current.token !== intent.token || current.bootId !== intent.bootId)
+      return pending("foreign-or-unknown-drain");
+    // A pause request was sent only after the drain committed; release on a
+    // verified new boot after provider resume, or cancel a never-sent pause.
+    const cold = ["resume_sent", "paused"].includes(intent.phase) && current.currentBootId !== intent.bootId;
+    const cancelledBeforePause = intent.phase === "fencing";
+    if (!cold && !cancelledBeforePause) return pending("cold-boot-not-verified");
+    const released = await io.change("release", intent.token, current.currentBootId);
+    if (released?.released !== true || released.currentBootId !== current.currentBootId)
+      return pending("drain-release-unverified");
+  } else if (current.state !== "idle") {
+    if (!intent && current.state === "work" && current.bootId === current.currentBootId && await io.ready()) return done("busy");
+    return pending("durable-work-held");
+  }
+  if (!(await io.ready())) return pending("authenticated-readiness-unverified");
+  await io.persist(null);
+  return done("online");
+}

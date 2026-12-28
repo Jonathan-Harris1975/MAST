@@ -7,6 +7,7 @@ import { aimsUrl, ramsUrl } from "./service-origins.js";
 import { publishingRecoverySignal } from "./publishing-recovery-signal.js";
 import { sendOperationalEvent } from "./alerts.js";
 import { evaluateResponsePolicy } from "./response-policy.js";
+import { advanceRamsPower } from "./rams-power-control.js";
 
 // --- Service lifecycle model -------------------------------------------------------
 //
@@ -61,6 +62,7 @@ const DEFAULT_STATE = {
   operator: { schedulerEnabled: true, maintenanceMode: false, reason: null, updatedAt: null },
   metrics: { ticks: 0, delayedTicks: 0, duplicatePreventions: 0, jobsSucceeded: 0, jobsFailed: 0, lastTickLagMs: 0 },
   services: { aims: DEFAULT_SERVICE_LIFECYCLE(), rams: DEFAULT_SERVICE_LIFECYCLE(), hive: DEFAULT_SERVICE_LIFECYCLE() },
+  ramsPowerIntent: null,
 };
 
 export function numberEnv(name, fallback) {
@@ -446,7 +448,8 @@ export function requiredServiceStates(job, currentState = state) {
 
 export function requiredServicesReady(job, currentState = state) {
   const services = requiredServiceStates(job, currentState);
-  return services.length === 0 || services.every(({ state: serviceState }) => ["online", "busy"].includes(serviceState));
+  return services.length === 0 || services.every(({ service, state: serviceState }) =>
+    ["online", "busy"].includes(serviceState) && !(service === "rams" && ramsPowerEnabled() && currentState.ramsPowerIntent));
 }
 
 function settledOperationFailure(job, runKey, currentState = state) {
@@ -804,7 +807,120 @@ export function serviceHealthUrl(serviceKey) {
   return configured || config.healthUrlFallback;
 }
 
+function ramsPowerEnabled() {
+  return process.env.RAMS_POWER_DRAIN_ENABLED === "true";
+}
+
+async function ramsPowerIO() {
+  // Do not send power credentials to a public or redirected origin.
+  if (process.env.RAMS_PRIVATE_MESH !== "true") throw new Error("guarded-power-requires-private-mesh");
+  if (CONFIG.stateBackend !== "r2" || !r2StateConfigured) throw new Error("guarded-power-requires-durable-state");
+  const ordinary = envSecret("RMS_API_KEY");
+  const power = envSecret("RMS_POWER_API_KEY");
+  const providerToken = envSecret("KOYEB_TOKEN");
+  const serviceId = String(process.env.KOYEB_SERVICE_ID_RAMS || "");
+  if (!ordinary || !power || power.length < 32 || power === ordinary || !providerToken || !/^[0-9a-f-]{36}$/.test(serviceId))
+    throw new Error("guarded-power-credentials-unavailable");
+  const providerUrl = `https://app.koyeb.com/v1/services/${serviceId}`;
+  const api = (url, token, method = "GET", body) => fetchWithTimeout(url, {
+    method, headers: { authorization: `Bearer ${token}`, "user-agent": USER_AGENT,
+      ...(body ? { "content-type": "application/json" } : {}) },
+    redirect: "error", ...(body ? { body: JSON.stringify(body) } : {}),
+    signal: AbortSignal.timeout(15_000),
+  }, 15_000);
+  const gateUrl = ramsUrl("/admin/lifecycle/power-gate");
+  return {
+    async provider() {
+      const response = await api(providerUrl, providerToken);
+      const parsed = response.ok ? await response.json() : null;
+      if (parsed?.service?.id !== serviceId || typeof parsed.service.status !== "string")
+        throw new Error("RAMS-provider-state-unverified");
+      return parsed.service;
+    },
+    async ready() {
+      const response = await api(ramsUrl("/readyz"), ordinary);
+      const data = response.ok ? await response.json() : null;
+      return data?.status === "ready" && data.admission?.shuttingDown === false;
+    },
+    async gate() {
+      const response = await api(gateUrl, power);
+      const data = response.ok ? await response.json() : null;
+      if (!["idle", "work", "drain"].includes(data?.state) || !/^[a-f0-9]{32}$/.test(data?.currentBootId || ""))
+        throw new Error("RAMS-power-gate-unverified");
+      return data;
+    },
+    async change(action, token, bootId) {
+      const response = await api(gateUrl, power, "POST", { action, token, bootId });
+      // An explicit safety conflict is not an unknown mutation. Other errors
+      // preserve the exact intent and fence for reconciliation.
+      if (response.status === 409) return { safe: false };
+      if (!response.ok) throw new Error("RAMS-power-gate-write-unverified");
+      return response.json();
+    },
+    async send(action, intent) {
+      // Rolling MAST processes may share the same persisted phase. Only one
+      // explicit R2 create-once winner can make the provider request.
+      const identity = intent.token || intent.observedDeployment;
+      if (!/^(?:[a-f0-9]{32}|[a-f0-9-]{36})$/.test(identity || ""))
+        throw new Error("RAMS-power-action-identity-unverified");
+      try {
+        await stateClient().send(new PutObjectCommand({
+          Bucket: r2StateConfig.bucket,
+          Key: `${r2StateConfig.key}/power-actions/${serviceId}/${action}-${identity}.json`,
+          Body: JSON.stringify({ serviceId, action, identity, at: new Date().toISOString() }),
+          ContentType: "application/json", IfNoneMatch: "*", CacheControl: "no-store",
+        }));
+      } catch (error) {
+        if (error?.$metadata?.httpStatusCode === 412 || error?.name === "PreconditionFailed") return;
+        throw new Error("RAMS-provider-action-claim-unverified");
+      }
+      const response = await api(`${providerUrl}/${action}`, providerToken, "POST", {});
+      if (!response.ok) throw new Error("RAMS-provider-write-unverified");
+    },
+    async persist(intent) {
+      state.ramsPowerIntent = intent;
+      // Gate acquisition and provider power calls are never sent until this
+      // transition has been persisted; failed writes remain fail-closed.
+      if (intent) setServiceLifecycle("rams", "starting", { reason: `power-${intent.phase}` });
+      await saveState();
+    },
+  };
+}
+
+let ramsPowerActionActive = false;
+let lastRamsStandbyObservation = 0;
+async function guardedRamsPower(action) {
+  if (ramsPowerActionActive) return { ok: false, pending: true, reason: "power-action-in-progress" };
+  ramsPowerActionActive = true;
+  try {
+    const io = await ramsPowerIO();
+    const result = await advanceRamsPower(action, state.ramsPowerIntent, io);
+    if (result.ok) {
+      if (action === "observe-resume" && result.state === "standby") return { ...result, service: "rams" };
+      setServiceLifecycle("rams", result.state, { reason: "guarded-power-confirmed", lastAction: action });
+      await saveState();
+    } else if (state.ramsPowerIntent) {
+      setServiceLifecycle("rams", "starting", { reason: result.reason });
+      await saveState();
+    }
+    return { ...result, service: "rams", ...getServiceLifecycle("rams") };
+  } catch {
+    // No mutation retry after uncertainty. Later ticks only reconcile the
+    // durable phase against the provider and authenticated gate.
+    return { ok: false, pending: true, reason: "guarded-power-outcome-unverified", service: "rams" };
+  } finally { ramsPowerActionActive = false; }
+}
+
 async function pingServiceHealth(serviceKey) {
+  if (serviceKey === "rams" && ramsPowerEnabled()) {
+    try {
+      if (state.ramsPowerIntent) return { ok: false, reason: "power-intent-held" };
+      const io = await ramsPowerIO();
+      const ready = await io.ready();
+      const gate = ready ? await io.gate() : null;
+      return { ok: ready && (gate?.state === "idle" || (gate?.state === "work" && gate.bootId === gate.currentBootId)), httpStatus: ready ? 200 : 503 };
+    } catch { return { ok: false, reason: "authenticated-ready-gate-unverified" }; }
+  }
   const url = serviceHealthUrl(serviceKey);
   if (!url) return { ok: false, reason: "health-url-not-configured" };
   try {
@@ -817,6 +933,14 @@ async function pingServiceHealth(serviceKey) {
 
 
 export async function ramsPauseReadiness(fetchImpl = fetchWithTimeout) {
+  if (ramsPowerEnabled()) {
+    try {
+      const io = await ramsPowerIO();
+      const ready = await io.ready();
+      const gate = ready ? await io.gate() : null;
+      return { safe: ready && gate?.state === "idle", reason: "authenticated-idle-unverified" };
+    } catch { return { safe: false, reason: "authenticated-idle-unverified" }; }
+  }
   const url = serviceHealthUrl("rams");
   if (!url) return { safe: false, reason: "rams-health-unconfigured" };
   try {
@@ -882,13 +1006,15 @@ async function pollServiceUntilOnline(serviceKey, {
   maxAttempts = numberEnv("SERVICE_RESUME_POLL_MAX_ATTEMPTS", 180),
   intervalMs = numberEnv("SERVICE_RESUME_POLL_INTERVAL_MS", 5_000),
 } = {}) {
+  const expectedTransition = getServiceLifecycle(serviceKey).lastActionAt;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     await sleep(intervalMs);
     await loadState();
     const current = getServiceLifecycle(serviceKey);
-    if (!current || current.state !== "starting") return; // superseded (paused again, manual override, etc.)
+    if (!current || current.state !== "starting" || current.lastActionAt !== expectedTransition) return; // superseded (paused again, manual override, etc.)
     const probe = await pingServiceHealth(serviceKey);
-    if (probe.ok) {
+    if (probe.ok && getServiceLifecycle(serviceKey).state === "starting" &&
+        getServiceLifecycle(serviceKey).lastActionAt === expectedTransition) {
       setServiceLifecycle(serviceKey, "online", { reason: "resume-poll-succeeded" });
       await saveState();
       return;
@@ -896,7 +1022,7 @@ async function pollServiceUntilOnline(serviceKey, {
   }
   await loadState();
   const stillStarting = getServiceLifecycle(serviceKey);
-  if (stillStarting && stillStarting.state === "starting") {
+  if (stillStarting && stillStarting.state === "starting" && stillStarting.lastActionAt === expectedTransition) {
     setServiceLifecycle(serviceKey, "offline", {
       reason: "resume-poll-timed-out",
       lastError: `Service did not become healthy within ${maxAttempts} attempts.`,
@@ -911,6 +1037,7 @@ export async function requestServiceResume(serviceKey, { reason = "on-demand-req
     return { ok: false, error: "unknown-service", service: serviceKey };
   }
   await loadState();
+  if (key === "rams" && ramsPowerEnabled()) return guardedRamsPower("resume");
   const current = getServiceLifecycle(key);
   if (["online", "busy", "starting"].includes(current.state)) {
     return { ok: true, service: key, idempotent: true, ...current };
@@ -966,6 +1093,7 @@ export async function requestServicePause(serviceKey, { reason = "on-demand-requ
     return { ok: false, error: "unknown-service", service: serviceKey };
   }
   await loadState();
+  if (key === "rams" && ramsPowerEnabled()) return guardedRamsPower("pause");
   const current = getServiceLifecycle(key);
   if (current.state === "busy") {
     return { ok: false, error: "service-busy", ...current };
@@ -1621,6 +1749,23 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
     };
   }
 
+  if (job.lifecycle?.service === "rams" && ramsPowerEnabled()) {
+    const action = job.lifecycle.action;
+    if (action === "pause" && job.oneOffAuditRole !== "pause" && holdRamsForOneOffAudit(at, state))
+      return { job: job.id, group: job.group, ok: true, skipped: true, reason: "one-off-website-audit-reserved", runKey, trigger };
+    const outcome = await guardedRamsPower(action);
+    const result = { job: job.id, group: job.group, ok: outcome.ok, pending: outcome.pending === true,
+      skipped: outcome.pending === true, reason: outcome.reason || "guarded-power-confirmed",
+      runKey, trigger, startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(),
+      durationMs: Date.now() - startedAt.getTime(), targetPath: job.targetPath };
+    if (outcome.ok) {
+      state.lastRunKeys[job.id] = runKey;
+      rememberResult(result);
+      await saveState();
+    }
+    return result;
+  }
+
   // Resume is idempotent. Probe the target before calling Koyeb so an already-running
   // service cannot turn a harmless wake request into a failed schedule window.
   if (job.lifecycle?.action === "resume") {
@@ -2033,6 +2178,15 @@ export async function runDueJobs({ at = new Date(), trigger = "scheduled-tick" }
   }
 
   await reconcileMonthlyAuditNotices(at);
+  if (ramsPowerEnabled() && ["fencing", "pause_sent", "resume_sent"].includes(state.ramsPowerIntent?.phase))
+    await guardedRamsPower(state.ramsPowerIntent.phase === "resume_sent" ? "resume" : "pause");
+  // An owner may resume through Koyeb/HIVE. Observe, never trigger a paused
+  // service here, and release only the retained token at a verified new boot.
+  if (ramsPowerEnabled() && state.ramsPowerIntent?.phase === "paused" &&
+      Date.now() - lastRamsStandbyObservation >= 30_000) {
+    lastRamsStandbyObservation = Date.now();
+    await guardedRamsPower("observe-resume");
+  }
   await reconcileDueJobServiceReadiness(at);
 
   const due = dueJobsAt(at, state)
