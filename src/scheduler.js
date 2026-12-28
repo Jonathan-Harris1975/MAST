@@ -9,6 +9,17 @@ import { sendOperationalEvent } from "./alerts.js";
 import { evaluateResponsePolicy } from "./response-policy.js";
 import { advanceRamsPower } from "./rams-power-control.js";
 
+const MAILBOX_CLEANUP_JOB = "onecom-mailbox-cleanup";
+const CLEANUP_ACCOUNTS = ["info", "admin", "newsletter"];
+const CLEANUP_FAILURE_CODES = new Set([
+  "email_cleanup_account_unconfigured", "email_cleanup_account_failed",
+  "email_cleanup_special_use_folders_unresolved", "email_cleanup_special_use_folders_overlap", "onecom_imap_failed",
+]);
+const CLEANUP_FAILURE_STAGES = new Set([
+  "configuration", "mailbox_cleanup", "mailbox_operation", "tls_connect", "greeting",
+  "login", "list", "select", "uid", "expunge", "logout",
+]);
+
 // --- Service lifecycle model -------------------------------------------------------
 //
 // MAST is the durable source of truth for AIMS/RAMS lifecycle intent, because Koyeb
@@ -1179,6 +1190,43 @@ function socialTerminalFailure(result = {}) {
   return error || null;
 }
 
+function mailboxCleanupOutcome(responseText) {
+  let receipt;
+  try { receipt = JSON.parse(responseText); } catch { return null; }
+  if (receipt?.provider !== "one.com" || receipt.permanent !== true
+    || receipt.accountsTotal !== CLEANUP_ACCOUNTS.length
+    || !Array.isArray(receipt.accounts) || receipt.accounts.length !== CLEANUP_ACCOUNTS.length) return null;
+
+  const accounts = [];
+  for (const accountKey of CLEANUP_ACCOUNTS) {
+    const account = receipt.accounts.find((entry) => entry?.accountKey === accountKey);
+    if (!account || typeof account.ok !== "boolean") return null;
+    if (account.ok) {
+      const folders = account.folders;
+      if (!Array.isArray(folders) || folders.length !== 2) return null;
+      const counts = ["trash", "spam"].map((role) => folders.find((folder) => folder?.role === role)?.deletedMessages);
+      if (counts.some((count) => !Number.isSafeInteger(count) || count < 0)
+        || account.deletedMessages !== counts[0] + counts[1]) return null;
+      accounts.push({ accountKey, ok: true, trashDeleted: counts[0], spamDeleted: counts[1] });
+      continue;
+    }
+    const code = CLEANUP_FAILURE_CODES.has(account.failure?.code) ? account.failure.code : "email_cleanup_account_failed";
+    const stage = CLEANUP_FAILURE_STAGES.has(account.failure?.stage) ? account.failure.stage : "mailbox_cleanup";
+    accounts.push({ accountKey, ok: false, code, stage, retryable: code === "onecom_imap_failed" && account.failure?.retryable === true });
+  }
+
+  const failed = accounts.filter((account) => !account.ok);
+  if (receipt.accountsSucceeded !== accounts.length - failed.length || receipt.ok !== (failed.length === 0)) return null;
+  return { permanent: true, accounts, retryable: failed.length > 0 && failed.every((account) => account.retryable) };
+}
+
+function mailboxCleanupFailure(result) {
+  if (result.job !== MAILBOX_CLEANUP_JOB || result.ok || result.status !== 200) return null;
+  if (!result.mailboxCleanupOutcome) return "onecom-cleanup-receipt-invalid";
+  const failures = result.mailboxCleanupOutcome.accounts.filter((account) => !account.ok);
+  return failures.length ? failures.map(({ accountKey, code, stage }) => `${accountKey}: ${code} (${stage})`).join("; ") : null;
+}
+
 /**
  * Produces a summary object for logging and state persistence.
  * @param {object} result - The raw job result from runJob.
@@ -1203,7 +1251,7 @@ export function resultSummary(result) {
     finishedAt: result.finishedAt,
     durationMs: result.durationMs,
     targetPath: result.targetPath,
-    errorMessage: result.errorMessage || socialTerminalFailure(result) || null,
+    errorMessage: result.errorMessage || mailboxCleanupFailure(result) || socialTerminalFailure(result) || null,
     managedPretrigger: Boolean(result.managedPretrigger),
     pretriggerStage: result.pretriggerStage || null,
     sourceJobId: result.sourceJobId || null,
@@ -1215,6 +1263,7 @@ export function resultSummary(result) {
     asyncStatus: result.asyncJob?.status || result.asyncFailure?.status || null,
     asyncId: result.asyncJob?.asyncId || result.asyncFailure?.asyncId || null,
     asyncPolicyFailures: result.asyncFailure?.responsePolicy?.failures || [],
+    ...(result.job === MAILBOX_CLEANUP_JOB ? { mailboxCleanupOutcome: result.mailboxCleanupOutcome || null } : {}),
     ...(result.job === "comms-hub-weekly-intelligence-reflection" ? {
       reflectionOutcome: result.responsePolicy?.observations?.find((entry) => entry.type === "weeklyIntelligenceReflection") || null,
     } : {}),
@@ -1240,7 +1289,12 @@ function failureReviewThresholdForJob(jobOrResult) {
 }
 
 function rememberResult(result) {
-  state.recentResults = [resultSummary(result), ...(state.recentResults || [])].slice(0, CONFIG.recentResultLimit);
+  const summary = resultSummary(result);
+  state.recentResults = [summary, ...(state.recentResults || [])].slice(0, CONFIG.recentResultLimit);
+  if (result.job === MAILBOX_CLEANUP_JOB && result.trigger === "scheduled-tick" && !result.skipped) {
+    state.mailboxCleanupLastScheduledRun = summary;
+    if (result.ok) state.reviewQueue = (state.reviewQueue || []).filter((item) => item.job !== result.job);
+  }
   state.metrics = { ...DEFAULT_STATE.metrics, ...(state.metrics || {}) };
   state.failureStreaks = state.failureStreaks || {};
   if (result.ok) {
@@ -1263,7 +1317,7 @@ function rememberResult(result) {
       group: result.group,
       failureStreak: streak,
       runKey: result.runKey,
-      errorMessage: result.errorMessage || socialTerminalFailure(result) || `HTTP ${result.status || "failure"}`,
+      errorMessage: summary.errorMessage || `HTTP ${result.status || "failure"}`,
       lastFailedAt: result.finishedAt,
       status: "open",
     };
@@ -1605,6 +1659,7 @@ async function emitJobFailureAlert(job, result) {
       event_type: "scheduled_job_failure",
       title: `MAST job ${job.id} failed`,
       summary: result.errorMessage
+        || mailboxCleanupFailure(result)
         || socialTerminalFailure(result)
         || result.responsePolicy?.failures?.[0]?.message
         || result.asyncFailure?.error
@@ -1622,6 +1677,7 @@ async function emitJobFailureAlert(job, result) {
         operationFailure: result.operationFailure || null,
         asyncFailure: result.asyncFailure || null,
         responsePolicy: result.responsePolicy || null,
+        ...(result.mailboxCleanupOutcome ? { mailboxCleanupOutcome: result.mailboxCleanupOutcome } : {}),
       },
     });
     if (!delivery?.ok) {
@@ -1924,12 +1980,20 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
       (job.asyncStatus?.successStatuses || ["completed"]).includes(asyncJob.status)
       && asyncJob.terminalResponsePolicy?.ok !== false
     );
-    const responsePolicy = httpOk && operationOk && asyncOk
+    let responsePolicy = httpOk && operationOk && asyncOk
       ? evaluateResponsePolicy(job.responsePolicy, responseText, { at: job.websiteDiscoveryRecurring ? at : startedAt })
       : { ok: true, checked: false, failures: [] };
+    const cleanupJob = job.id === MAILBOX_CLEANUP_JOB;
+    const cleanupOutcome = cleanupJob && httpOk ? mailboxCleanupOutcome(responseText) : null;
+    if (cleanupJob) {
+      responsePolicy = { ...responsePolicy, failures: responsePolicy.failures.map(({ type, message }) => ({ type, message })) };
+    }
     const providerReportedFailure = httpOk && responseReportsFailure(responseText);
-    const jobOk = httpOk && operationOk && asyncOk && responsePolicy.ok && !providerReportedFailure;
-    const terminalSemanticFailure = httpOk && operationOk && asyncOk && !responsePolicy.ok;
+    const cleanupSucceeded = !cleanupJob || (cleanupOutcome && cleanupOutcome.accounts.every((account) => account.ok));
+    const jobOk = Boolean(httpOk && operationOk && asyncOk && responsePolicy.ok && !providerReportedFailure && cleanupSucceeded);
+    // Let the normal scheduler backoff retry only a complete receipt with explicitly retryable IMAP failures.
+    const terminalSemanticFailure = httpOk && operationOk && asyncOk && (!responsePolicy.ok || !cleanupSucceeded)
+      && cleanupOutcome?.retryable !== true;
     const finishedAt = new Date();
 
     const result = {
@@ -1939,7 +2003,7 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
       status: response.status,
       statusText: job.websiteDiscoveryRecurring ? null : response.statusText,
       retryNotBefore: job.websiteDiscoveryRecurring ? null : retryNotBefore(response, finishedAt.getTime()),
-      responsePreview: (job.monthlyAuditKind || job.oneOffAuditKind || job.websiteDiscoveryRecurring) ? null : responseText.slice(0, 700),
+      responsePreview: (cleanupJob || job.monthlyAuditKind || job.oneOffAuditKind || job.websiteDiscoveryRecurring) ? null : responseText.slice(0, 700),
       operationJob,
       operationFailure: operationJob && !operationOk ? {
         status: operationJob.status,
@@ -1957,6 +2021,7 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
       } : null,
       responsePolicy,
       providerReportedFailure,
+      ...(cleanupJob ? { mailboxCleanupOutcome: cleanupOutcome } : {}),
       payload: payload || null,
       startedAt: startedAt.toISOString(),
       finishedAt: finishedAt.toISOString(),
