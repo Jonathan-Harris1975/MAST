@@ -1,0 +1,44 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {GetObjectCommand,PutObjectCommand,DeleteObjectCommand} from "@aws-sdk/client-s3";
+import {fetchThroughSage,createSageStateClient,sageStateConfigured,sageRuntimeConfigured,isSageExternal} from "../src/sage-egress.js";
+const env={MAST_SAGE_RUNTIME_ENABLED:"true",MAST_SAGE_STATE_ENABLED:"true",MAST_SAGE_EDGE_URL:"https://sage.jonathan-harris.online",MAST_SAGE_RUNTIME_TOKEN:"a".repeat(43),
+ AIMS_PRIVATE_MESH:"true",AIMS_BASE_URL:"http://aims.zeroth-kara.internal:3000",RAMS_PRIVATE_MESH:"true",RAMS_BASE_URL:"http://rams.static-helaina.internal:8000",R2_BUCKET_META_SYSTEM:"metasystem",KOYEB_SERVICE_ID_RAMS:"11111111-1111-1111-1111-111111111111"};
+test("selected gateway forwards exact target path, credentials only to SAGE and deterministic identity",async()=>{
+ let calls=0;const token="Bearer "+"k".repeat(45);const url="https://app.koyeb.com/v1/services/"+env.KOYEB_SERVICE_ID_RAMS;
+ const result=await fetchThroughSage(url,{headers:{authorization:token,cookie:"never","x-idempotency-key":"exact:slot"}},env,async(u,o)=>{
+ calls++;assert.equal(u,env.MAST_SAGE_EDGE_URL+"/v1/egress/mast/runtime/koyeb/v1/services/"+env.KOYEB_SERVICE_ID_RAMS);
+ assert.equal(o.headers.get("authorization"),"Bearer "+env.MAST_SAGE_RUNTIME_TOKEN);assert.equal(o.headers.get("x-sage-upstream-authorization"),token);assert.equal(o.headers.get("cookie"),null);
+ assert.equal(o.headers.get("x-idempotency-key"),"exact:slot");assert.equal(o.redirect,"error");return Response.json({ok:true});});
+ assert.equal(result.status,200);assert.equal(calls,1);assert.ok(isSageExternal(url,env));
+});
+test("native AIMS purge and RAMS remain direct private with original headers; unknown public target fails closed",async()=>{
+ for(const [base,path] of [[env.AIMS_BASE_URL,"/cloudflare/purge"],[env.RAMS_BASE_URL,"/readyz"]]){
+ await fetchThroughSage(base+path,{method:"POST",headers:{authorization:"Bearer internal","x-idempotency-key":"original"},body:"{}"},env,async(u,o)=>{
+ assert.equal(u,base+path);assert.equal(o.headers.authorization,"Bearer internal");assert.equal(o.redirect,"error");return new Response(null,{status:200});});
+ assert.equal(isSageExternal(base+path,env),false);}
+ for(const url of ["https://example.com","https://sage.jonathan-harris.online/other","https://zeroth-kara-jonathanharris-3296ed37.koyeb.app/livez","http://external/livez"]){
+ await assert.rejects(fetchThroughSage(url,{},env,()=>{throw Error("should-not-fetch")}),/sage-egress-target-denied/);}
+ assert.equal(sageRuntimeConfigured({...env,MAST_SAGE_EDGE_URL:"https://example.com"}),false);
+ assert.equal(sageRuntimeConfigured({...env,MAST_SAGE_RUNTIME_ENABLED:"false"}),false);
+});
+const root="state/mast/scheduler-state.json";
+const params={Bucket:"metasystem",Key:root+"/rams-power-intent-v1.json"};
+const tag='"'+"a".repeat(32)+'"';
+test("R2 adapter preserves conditional operations and explicit protocol errors",async()=>{
+ let n=0;const client=createSageStateClient(env,async(u,o)=>{
+ n++;assert.ok(u.endsWith("/state/intent"));
+ if(o.method==="GET")return new Response('{"intent":null}',{headers:{"x-sage-state-result":"read",etag:tag}});
+ assert.equal(o.headers.get("if-match"),tag);assert.equal(o.body,"{}");return new Response(null,{headers:{"x-sage-state-result":"written",etag:tag}});});
+ const r=await client.send(new GetObjectCommand(params));assert.equal(await r.Body.transformToString(),'{"intent":null}');assert.equal(r.ETag,tag);
+ assert.equal((await client.send(new PutObjectCommand({...params,Body:"{}",IfMatch:tag}))).ETag,tag);assert.equal(n,2);
+ const err=async(status,marker)=>createSageStateClient(env,async()=>new Response(null,{status,headers:marker?{"x-sage-state-result":marker}:{}}));
+ await assert.rejects((await err(404,"missing")).send(new GetObjectCommand(params)),e=>e.name==="NoSuchKey"&&e.$metadata.httpStatusCode===404);
+ await assert.rejects((await err(404)).send(new GetObjectCommand(params)),e=>e.name==="SageStateOutcomeUnverified"&&!e.$metadata);
+ await assert.rejects((await err(412,"precondition")).send(new PutObjectCommand({...params,Body:"{}",IfMatch:tag})),e=>e.name==="PreconditionFailed");
+ await assert.rejects((await err(502)).send(new PutObjectCommand({...params,Body:"{}",IfMatch:tag})),/SageStateOutcomeUnverified/);
+ assert.equal(sageStateConfigured({...env,MAST_STATE_OBJECT_KEY:"other"}),false);
+ await assert.rejects(client.send(new GetObjectCommand({Bucket:"other",Key:root})),/sage-state-bucket-denied/);
+ await assert.rejects(client.send(new DeleteObjectCommand(params)),/sage-state-operation-denied/);
+ await assert.rejects(client.send(new PutObjectCommand({Bucket:"metasystem",Key:root+"/rams-wake-request-v1.json",Body:"{}"})),/sage-state-key-denied/);
+});

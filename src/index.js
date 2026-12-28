@@ -1,3 +1,4 @@
+import {sageRuntimeConfigured} from "./sage-egress.js";
 import crypto from "node:crypto";
 import { assertProductionSecurityConfig, isProductionEnvironment } from "./security.js";
 import { aimsBaseUrl } from "./service-origins.js";
@@ -133,6 +134,7 @@ function isAuthorised(req) {
 function readiness() {
   const checks = [
     { name: "state_loaded", ok: true },
+    { name: "sage_runtime", ok: sageRuntimeConfigured(), detail: sageRuntimeConfigured() ? "configured-or-disabled" : "invalid-configuration" },
     {
       name: "job_registry",
       ok: jobs.length > 0 && JOB_REGISTRY_ERRORS.length === 0,
@@ -358,6 +360,7 @@ if (!Number.isInteger(webConcurrency) || webConcurrency !== 1) {
 
 await loadState();
 
+if (!sageRuntimeConfigured()) throw new Error("SAGE egress configuration is invalid");
 const startupState = stateBackendStatus();
 assertProductionSecurityConfig({
   appEnv: APP_ENV,

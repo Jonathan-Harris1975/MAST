@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { setTimeout as abortableSleep } from "node:timers/promises";
 import { jobs, LOCAL_TIME_ZONE, SERVICE_NAME, USER_AGENT, koyebServiceUrl, WEBSITE_170_ONE_OFF_ID, WEBSITE_170_ONE_OFF_DATE } from "./jobs.js";
 import { aimsUrl, ramsUrl, isAimsPrivateMeshOrigin } from "./service-origins.js";
+import {fetchThroughSage,isSageExternal,sageStateEnabled,sageStateConfigured,createSageStateClient} from "./sage-egress.js";
 import { publishingRecoverySignal } from "./publishing-recovery-signal.js";
 import { sendOperationalEvent } from "./alerts.js";
 import { evaluateResponsePolicy } from "./response-policy.js";
@@ -111,7 +112,7 @@ const r2StateConfig = {
   operatorKey: cleanEnv("MAST_OPERATOR_CONTROL_OBJECT_KEY") || "state/mast/operator-control.json",
   region: cleanEnv("R2_REGION") || "auto",
 };
-const r2StateConfigured = Boolean(
+const r2StateConfigured = sageStateEnabled() ? sageStateConfigured() : Boolean(
   r2StateConfig.endpoint &&
     r2StateConfig.accessKeyId &&
     r2StateConfig.secretAccessKey &&
@@ -150,6 +151,7 @@ export const CONFIG = {
 
 function stateClient() {
   if (r2StateClient) return r2StateClient;
+  if (sageStateEnabled()) { r2StateClient = createSageStateClient(); return r2StateClient; }
   r2StateClient = new S3Client({
     endpoint: r2StateConfig.endpoint,
     region: r2StateConfig.region,
@@ -1485,7 +1487,7 @@ async function fetchWithTimeout(url, options, timeoutMs) {
 
   try {
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
-    return await fetch(url, { ...options, signal });
+    return await fetchThroughSage(url, { ...options, signal });
   } finally {
     clearTimeout(timer);
   }
@@ -1503,16 +1505,17 @@ export function retryNotBefore(response, now = Date.now()) {
 export async function fetchWithRetry(url, options, config) {
   let lastError;
 
-  for (let attempt = 0; attempt <= config.requestRetries; attempt += 1) {
+  const maxRetries = isSageExternal(url) && String(options.method || "GET").toUpperCase() === "POST" ? 0 : config.requestRetries;
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     options.signal?.throwIfAborted();
     try {
       const response = await fetchWithTimeout(url, options, config.requestTimeoutMs);
       if (response.ok || ![408, 500, 502, 503, 504].includes(response.status)
-          || attempt === config.requestRetries) return response;
+          || attempt === maxRetries) return response;
       lastError = new Error(`HTTP ${response.status} ${response.statusText}`);
     } catch (error) {
       lastError = error;
-      if (attempt === config.requestRetries) throw error;
+      if (attempt === maxRetries) throw error;
     }
 
     const retryDelay = config.requestRetryBaseMs * Math.max(1, attempt + 1);
@@ -2117,7 +2120,9 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
     const blockedResearchWindow = job.id === "kdp-weekly-research" && !jobOk &&
       asyncJob?.result?.status === "optimisation_blocked" &&
       asyncJob?.result?.technicalFailures === 0;
-    const consumeFailureWindow = (job.consumeFailureWindow && !jobOk) || terminalOperationFailure || terminalAsyncFailure || blockedResearchWindow;
+    const externalSageWrite = job.method === "POST" && isSageExternal(job.url);
+    const consumeFailureWindow = ((job.consumeFailureWindow || externalSageWrite) && !jobOk)
+      || terminalOperationFailure || terminalAsyncFailure || blockedResearchWindow;
     if (jobOk || terminalSemanticFailure || consumeFailureWindow) {
       // A semantic health failure is a completed diagnostic observation, not a transport
       // failure. Selected governance jobs also consume their window after a returned
@@ -2188,7 +2193,7 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
     // the downstream POST has already been accepted. Honour the job's one-shot
     // failure-window policy on this exception path as well as returned HTTP
     // failures; never replay a potentially mutating KDP publish blindly.
-    if (job.consumeFailureWindow) {
+    if (job.consumeFailureWindow || (job.method === "POST" && isSageExternal(job.url))) {
       if (job.schedule?.type === "interval") {
         state.intervalLastRunAt[job.id] = finishedAt.toISOString();
       } else {
