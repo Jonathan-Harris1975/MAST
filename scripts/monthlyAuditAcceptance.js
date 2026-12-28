@@ -110,6 +110,7 @@ export async function ensureRamsReady({ env = process.env, fetchImpl = fetch,
     return response.ok && (await response.json()).status === 'ready';
   };
   if (await ready()) return;
+  if (env.RAMS_POWER_DRAIN_ENABLED === "true") throw new Error("RAMS guarded power readiness requires MAST lifecycle reconciliation; no direct resume");
   const serviceId = String(env.KOYEB_SERVICE_ID_RAMS || '').trim();
   const token = String(env.KOYEB_TOKEN || '').trim();
   if (!/^[a-f0-9-]{36}$/.test(serviceId) || !token) throw new Error('RAMS resume configuration is unavailable');
