@@ -1009,7 +1009,7 @@ async function processGuardedHiveWake({scheduled=false,operator=false}={}) {
       const latest=await io.readRequest();
       if(latest?.etag===mailbox.etag&&validHiveWakeRequest(latest.value)){
         await io.writeReceipt({version:1,service:"hive",requestId:request.requestId,
-          observedAt:new Date().toISOString(),state:result.state==="paused"?"unknown":result.state},
+          observedAt:new Date(now).toISOString(),state:result.state==="paused"?"unknown":result.state},
           previous?{IfMatch:previous.etag}:{IfNoneMatch:"*"});
       }
     }
