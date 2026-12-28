@@ -850,7 +850,9 @@ async function ramsPowerIO() {
     url.searchParams.set("service_id", ownService);
     url.searchParams.set("limit", "100");
     url.searchParams.set("offset", "0");
-    for (const status of ["ALLOCATING", "STARTING", "HEALTHY", "UNHEALTHY", "STOPPING", "SLEEPING", "ERROR"])
+    // ERROR denotes failure to start, not a running instance. The live API
+    // retains many historical ERROR rows, so never include them in the live list.
+    for (const status of ["ALLOCATING", "STARTING", "HEALTHY", "UNHEALTHY", "STOPPING", "SLEEPING"])
       url.searchParams.append("statuses", status);
     const response = await api(url.href, providerToken);
     if (!response.ok || !soleHealthyInstance(await response.json(), ownService, ownInstance))
