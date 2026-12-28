@@ -36,7 +36,13 @@ export function isSageExternal(url,env=process.env){
   const target=new URL(url);return !privateOrigin(target,env);
 }
 export async function fetchThroughSage(url,options={},env=process.env,fetchImpl=fetch){
-  if(!sageRuntimeEnabled(env))return fetchImpl(url,options);
+  if(!sageRuntimeEnabled(env)){
+    // A selected guarded HIVE migration cannot silently restore its old
+    // Internet path if SAGE runtime/state configuration is removed.
+    if(env.HIVE_GUARDED_WAKE_ENABLED==="true"&&new URL(url).origin==="https://liable-loreen-jonathanharris-57884580.koyeb.app")
+      throw Error("guarded-hive-sage-required");
+    return fetchImpl(url,options);
+  }
   const target=new URL(url);
   const cfg=config(env);
   if(target.username||target.password||target.hash)throw Error("sage-egress-target-denied");
@@ -65,8 +71,11 @@ function stateRoute(bucket,key,method,env){
     "state/mast/operator-control.json":"/state/operator",
     [ROOT+"/rams-power-intent-v1.json"]:"/state/intent",
     [ROOT+"/rams-wake-request-v1.json"]:"/state/wake",
+    [ROOT+"/hive-wake-request-v1.json"]:"/state/hive-wake",
+    [ROOT+"/hive-wake-receipt-v1.json"]:"/state/hive-wake-receipt",
+    [ROOT+"/hive-wake-intent-v1.json"]:"/state/hive-wake-intent",
   };
-  if(Object.hasOwn(fixed,key)&&!(method==="PUT"&&fixed[key]==="/state/wake"))return fixed[key];
+  if(Object.hasOwn(fixed,key)&&!(method==="PUT"&&["/state/wake","/state/hive-wake"].includes(fixed[key])))return fixed[key];
   const base=ROOT+"/power-actions/"+env.KOYEB_SERVICE_ID_RAMS+"/";
   if(method==="PUT"&&UUID.test(env.KOYEB_SERVICE_ID_RAMS||"")&&key.startsWith(base)){
     const m=/^(pause|resume)-([0-9a-f-]+)\.json$/.exec(key.slice(base.length));
@@ -94,6 +103,8 @@ export function createSageStateClient(env=process.env,fetchImpl=fetch){
     const method=name==="GetObjectCommand"?"GET":name==="PutObjectCommand"?"PUT":null;
     if(!method)throw Error("sage-state-operation-denied");
     const i=command.input;const route=stateRoute(i.Bucket,i.Key,method,env);
+    if(method==="PUT"&&["/state/hive-wake-receipt","/state/hive-wake-intent"].includes(route)&&
+      !((!!i.IfMatch)!==(i.IfNoneMatch==="*")))throw Error("sage-hive-wake-condition-required");
     const headers=new Headers({authorization:"Bearer "+cfg.token});
     if(i.IfMatch)headers.set("if-match",i.IfMatch);
     if(i.IfNoneMatch)headers.set("if-none-match",i.IfNoneMatch);
