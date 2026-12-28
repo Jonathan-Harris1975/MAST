@@ -286,7 +286,8 @@ async function main() {
     }
     await readAcceptanceSchedule(expectedSha);
   }
-  const aimsApiBase = configuredBaseUrl('AIMS_BASE_URL', aimsBaseUrl());
+  const aimsApiBase = process.env.AIMS_PRIVATE_MESH === 'true'
+    ? new URL(aimsBaseUrl()) : configuredBaseUrl('AIMS_BASE_URL', aimsBaseUrl());
   const ramsBase = process.env.ECOSYSTEM_SMOKE_ALLOW_HTTP === 'true' && process.env.RAMS_PRIVATE_MESH !== 'true'
     ? configuredBaseUrl('RAMS_BASE_URL', ramsBaseUrl({}))
     : new URL(ramsBaseUrl());

@@ -3,7 +3,7 @@ import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3
 import { dirname } from "node:path";
 import { setTimeout as abortableSleep } from "node:timers/promises";
 import { jobs, LOCAL_TIME_ZONE, SERVICE_NAME, USER_AGENT, koyebServiceUrl, WEBSITE_170_ONE_OFF_ID, WEBSITE_170_ONE_OFF_DATE } from "./jobs.js";
-import { aimsUrl, ramsUrl } from "./service-origins.js";
+import { aimsUrl, ramsUrl, isAimsPrivateMeshOrigin } from "./service-origins.js";
 import { publishingRecoverySignal } from "./publishing-recovery-signal.js";
 import { sendOperationalEvent } from "./alerts.js";
 import { evaluateResponsePolicy } from "./response-policy.js";
@@ -987,7 +987,10 @@ async function pingServiceHealth(serviceKey) {
   const url = serviceHealthUrl(serviceKey);
   if (!url) return { ok: false, reason: "health-url-not-configured" };
   try {
-    const response = await fetchWithTimeout(url, { method: "GET", headers: { "user-agent": USER_AGENT }, ...(serviceKey === "rams" ? { redirect: "error" } : {}) }, CONFIG.serviceHealthProbeTimeoutMs);
+    const privateProbe = serviceKey === "rams" || (serviceKey === "aims" && process.env.AIMS_PRIVATE_MESH === "true");
+    const response = await fetchWithTimeout(url, {
+      method: "GET", headers: { "user-agent": USER_AGENT }, ...(privateProbe ? { redirect: "error" } : {}),
+    }, CONFIG.serviceHealthProbeTimeoutMs);
     return { ok: response.ok, httpStatus: response.status };
   } catch (error) {
     return { ok: false, reason: error?.name || "fetch-error" };
@@ -1448,8 +1451,8 @@ function websiteDiscoveryDispatchBlocked(job, at, now, trigger, force) {
 
 function websiteDiscoveryTransportReady(job) {
   const target = new URL(job.url);
-  if (target.protocol !== "https:" || target.href !== aimsUrl("/ops/website-discovery/provider-recurring")) {
-    throw new Error("Website Discovery scheduler requires the fixed HTTPS AIMS endpoint.");
+  if ((target.protocol !== "https:" && !(process.env.AIMS_PRIVATE_MESH === "true" && isAimsPrivateMeshOrigin(target.origin))) || target.href !== aimsUrl("/ops/website-discovery/provider-recurring")) {
+    throw new Error("Website Discovery scheduler requires the fixed HTTPS or explicitly selected private AIMS endpoint.");
   }
   if (!stateBackendStatus().ready) throw new Error("Website Discovery scheduler state is unavailable.");
 }
@@ -1601,6 +1604,9 @@ async function waitForConfiguredAsyncStatus(job, responseText) {
   const statusPath = String(config.statusPath || "").replace("{id}", encodeURIComponent(String(asyncId)));
   if (!statusPath) throw new Error(`${job.id} async status path is not configured`);
   const statusUrl = new URL(statusPath, job.url).toString();
+  if (job.serviceOrigin === "aims" && process.env.AIMS_PRIVATE_MESH === "true" && new URL(statusUrl).origin !== new URL(job.url).origin) {
+    throw new Error("AIMS private async status path escaped its canonical origin");
+  }
   const successStatuses = new Set(config.successStatuses || ["completed"]);
   const failureStatuses = new Set(config.failureStatuses || ["failed"]);
   const pendingStatuses = new Set(config.pendingStatuses || ["queued", "accepted", "running"]);
@@ -1616,7 +1622,7 @@ async function waitForConfiguredAsyncStatus(job, responseText) {
       const response = await fetchWithRetry(statusUrl, {
         method: "GET",
         headers: buildRequestHeaders(job, `poll:${asyncId}`),
-        redirect: "follow",
+        redirect: job.serviceOrigin === "aims" && process.env.AIMS_PRIVATE_MESH === "true" ? "error" : "follow",
         ...(pollSignal ? { signal: pollSignal } : {}),
       }, CONFIG);
       const text = await response.text();
@@ -1680,7 +1686,10 @@ async function waitForAimsOperation(job, responseText) {
   const statusUrl = new URL(`/ops/jobs/${encodeURIComponent(operation.id)}`, job.url).toString();
   const deadline = Date.now() + CONFIG.aimsOperationTimeoutMs;
   while (Date.now() < deadline) {
-    const response = await fetchWithRetry(statusUrl, { method: "GET", headers: buildRequestHeaders(job, `poll:${operation.id}`), redirect: "follow" }, CONFIG);
+    const response = await fetchWithRetry(statusUrl, {
+      method: "GET", headers: buildRequestHeaders(job, `poll:${operation.id}`),
+      redirect: process.env.AIMS_PRIVATE_MESH === "true" ? "error" : "follow",
+    }, CONFIG);
     const text = await response.text();
     if (!response.ok) throw new Error(`AIMS operation status returned HTTP ${response.status}: ${text.slice(0, 300)}`);
     const statusPayload = JSON.parse(text);
@@ -1760,7 +1769,10 @@ async function canRecoverSettledOperation(job, runKey) {
   const operationId = `${day}:${window}`;
   const url = new URL(`/ops/jobs/${encodeURIComponent(operationId)}`, job.url).toString();
   try {
-    const response = await fetchWithRetry(url, { method: "GET", headers: buildRequestHeaders(job, `recovery-probe:${operationId}`) },
+    const response = await fetchWithRetry(url, {
+      method: "GET", headers: buildRequestHeaders(job, `recovery-probe:${operationId}`),
+      ...(process.env.AIMS_PRIVATE_MESH === "true" ? { redirect: "error" } : {}),
+    },
       { ...CONFIG, requestRetries: 0 });
     if (!response.ok) return false;
     const payload = await response.json();
@@ -1986,6 +1998,10 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
       await saveState();
     }
     let requestHeaders = headers;
+    if (job.serviceOrigin === "aims" && process.env.AIMS_PRIVATE_MESH === "true" &&
+        new URL(job.url).origin !== new URL(aimsUrl("/livez")).origin) {
+      throw new Error("AIMS private request escaped its canonical origin");
+    }
     if (job.websiteDiscoveryRecurring) {
       websiteDiscoveryTransportReady(job);
       const expired = websiteDiscoveryDispatchBlocked(job, at, new Date(), trigger, force);
@@ -2016,7 +2032,7 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
         method: job.method,
         headers: requestHeaders,
         body,
-        redirect: job.websiteDiscoveryRecurring || job.serviceOrigin === "rams" ? "error" : "follow",
+        redirect: job.websiteDiscoveryRecurring || job.serviceOrigin === "rams" || (job.serviceOrigin === "aims" && process.env.AIMS_PRIVATE_MESH === "true") ? "error" : "follow",
         ...(requestSignal ? { signal: requestSignal } : {}),
       }, requestConfig);
       responseText = job.websiteDiscoveryRecurring ? await readWebsiteDiscoveryResponse(response) : await response.text();

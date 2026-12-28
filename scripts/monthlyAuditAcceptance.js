@@ -1,5 +1,17 @@
 // Runs from trusted MAST workflow code inside the existing MAST runtime.
-const ORIGIN = 'https://zeroth-kara-jonathanharris-3296ed37.koyeb.app';
+// Transported as a standalone module. Keep strict source-origin validation in parity
+// with the scheduler; no implicit fallback from an explicitly selected mesh.
+export function acceptanceAimsOrigin(env = process.env) {
+  const raw = String(env.AIMS_BASE_URL || 'https://zeroth-kara-jonathanharris-3296ed37.koyeb.app').trim().replace(/\/+$/, '');
+  const url = new URL(raw);
+  if (url.origin !== raw || url.username || url.password) throw new Error('Invalid AIMS acceptance origin');
+  if (env.AIMS_PRIVATE_MESH === 'true') {
+    if (!env.AIMS_BASE_URL || !/^http:\/\/aims\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.internal:3000$/.test(raw)) {
+      throw new Error('AIMS_PRIVATE_MESH requires the provisioned AIMS internal service on port 3000');
+    }
+  } else if (url.protocol !== 'https:') throw new Error('AIMS acceptance requires HTTPS');
+  return url.origin;
+}
 const TYPES = {
   website: { route: '/audits/monthly/website', status: '/audits/website/jobs/' },
   content: { route: '/audits/monthly/aims', status: '/audits/content-master/jobs/' },
@@ -10,6 +22,7 @@ export async function auditAcceptance(kind, identity, {
   deadlineMs = 90 * 60 * 1000, log = console.log, singlePass = false, canonicalSessionId = null,
 } = {}) {
   if (!TYPES[kind] || !/^[a-f0-9]{40}$/.test(identity || '')) throw new Error('Exact audit acceptance identity required');
+  const origin = acceptanceAimsOrigin(env);
   const token = String(env.AIMS_API_KEY || '').trim();
   if (!token) throw new Error('MAST runtime AIMS_API_KEY is not configured');
   if (canonicalSessionId !== null && !/^[A-Za-z0-9_-]{1,128}$/.test(canonicalSessionId)) throw new Error('Invalid canonical audit session ID');
@@ -18,7 +31,7 @@ export async function auditAcceptance(kind, identity, {
   const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json',
     'x-idempotency-key': sessionId, 'user-agent': 'MAST-monthly-audit-acceptance/1.0' };
   const request = async (path, options = {}) => {
-    const response = await fetchImpl(ORIGIN + path, { ...options, headers,
+    const response = await fetchImpl(origin + path, { ...options, headers,
       redirect: 'error', signal: AbortSignal.timeout(30000) });
     if (response.status === 404 && !options.method) return null;
     if (![200, 202].includes(response.status)) throw new Error(`${kind} acceptance API returned HTTP ${response.status}`);

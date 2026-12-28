@@ -80,3 +80,39 @@ test("historical AIMS origin is confined to the canonical default declaration", 
   const originSource = await readFile(new URL("../src/service-origins.js", import.meta.url), "utf8");
   assert.equal(originSource.split(HISTORICAL_AIMS_ORIGIN).length - 1, 1);
 });
+
+test("private AIMS selection is fail-closed; purge and managed probes retain exact contract", async () => {
+  const { assertProductionSecurityConfig } = await import("../src/security.js");
+  const { acceptanceAimsOrigin } = await import("../scripts/monthlyAuditAcceptance.js");
+  const origin = "http://aims.fixture-app.internal:3000";
+  const prior = Object.fromEntries(["AIMS_BASE_URL", "AIMS_PRIVATE_MESH"].map(k => [k, process.env[k]]));
+  const stateStatus = { ready: true, durable: true, backend: "r2" };
+  assert.equal(aimsBaseUrl({ AIMS_PRIVATE_MESH: "true", AIMS_BASE_URL: origin }), origin);
+  for (const value of [undefined, "https://public.example", "http://aims.fixture-app.internal.evil:3000", "http://aims.fixture-app.internal:8000", "http://other.fixture-app.internal:3000", "http://aims.fixture-app.internal:3000/path", "http://user@aims.fixture-app.internal:3000"]) {
+    const env = { AIMS_PRIVATE_MESH: "true", AIMS_BASE_URL: value };
+    assert.throws(() => aimsBaseUrl(env), /AIMS/);
+    assert.throws(() => acceptanceAimsOrigin(env), /AIMS/);
+  }
+  assert.equal(acceptanceAimsOrigin({ AIMS_PRIVATE_MESH: "true", AIMS_BASE_URL: origin }), origin);
+  assert.doesNotThrow(() => assertProductionSecurityConfig({ appEnv: "production", stateStatus, aimsOrigin: origin, aimsPrivateMesh: true }));
+  assert.throws(() => assertProductionSecurityConfig({ appEnv: "production", stateStatus, aimsOrigin: origin }), /HTTPS/);
+  assert.throws(() => assertProductionSecurityConfig({ appEnv: "production", stateStatus, aimsOrigin: "http://external.example", aimsPrivateMesh: true }), /private origin/);
+  try {
+    process.env.AIMS_BASE_URL = origin;
+    process.env.AIMS_PRIVATE_MESH = "true";
+    const { jobs } = await import("../src/jobs.js?private-aims-contract");
+    const aimsJobs = jobs.filter(job => job.serviceOrigin === "aims");
+    assert.ok(aimsJobs.length > 20);
+    assert.ok(aimsJobs.every(job => new URL(job.url).origin === origin && new URL(job.targetUrl).origin === origin));
+    const purge = aimsJobs.find(job => job.id === "cloudflare-daily-purge");
+    assert.equal(purge.method, "POST");
+    assert.equal(purge.url, origin + "/cloudflare/purge");
+    assert.deepEqual(purge.body, { purge_everything: true });
+    assert.equal(purge.authEnv, "AIMS_API_KEY");
+    assert.deepEqual(purge.schedule.days, ["monday","tuesday","wednesday","thursday","friday"]);
+    assert.equal(purge.schedule.time, "02:00");
+    assert.deepEqual(purge.responsePolicy.checks.map(check => [check.path, check.value]), [["ok",true],["mode","purge_everything"]]);
+  } finally {
+    for (const [k,v] of Object.entries(prior)) restoreEnv(k,v);
+  }
+});

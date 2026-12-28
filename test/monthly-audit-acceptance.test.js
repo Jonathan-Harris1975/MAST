@@ -159,3 +159,16 @@ test('later short observations reuse the returned canonical ID and cannot restar
     assert.equal(request.method,undefined);return response({},404);
   }),singlePass:true,canonicalSessionId:'server-canonical-content'}),/refusing to restart/);
 });
+
+test('standalone monthly acceptance uses the canonical private AIMS origin without redirect or replay', async()=>{
+  const origin='http://aims.fixture-app.internal:3000';
+  const calls=[];
+  await auditAcceptance('website',sha,{...options(async(url,request)=>{
+    calls.push({url,method:request.method||'GET'});
+    assert.ok(url.startsWith(origin+'/audits/website/jobs/'));
+    assert.equal(request.redirect,'error');
+    return response({job:{status:'completed',ramsDispatch:{status:'completed',runId:'run-1',completion:{status:'completed'}}}});
+  }),env:{AIMS_API_KEY:'fixture-key',AIMS_BASE_URL:origin,AIMS_PRIVATE_MESH:'true'}});
+  assert.equal(calls.length,2);
+  assert.ok(calls.every(call=>call.method==='GET'));
+});
