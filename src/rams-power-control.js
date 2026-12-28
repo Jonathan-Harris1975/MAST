@@ -25,6 +25,13 @@ export async function advanceRamsPower(action, intent, io) {
       intent = { phase: "fencing", token: randomUUID().replaceAll("-", ""), bootId: current.currentBootId };
       await io.persist(intent);
     }
+    if (intent.phase === "fencing" && current.currentBootId !== intent.bootId && current.state === "idle") {
+      // Fencing is the pre-POST phase; the distinct authenticated idle boot
+      // cannot accept a stale acquire bound to the previous boot. The separate
+      // ledger CAS and exclusive MAST owner check make abandonment atomic.
+      await io.persist(null);
+      return action === "resume" ? done("online") : pending("pre-pause-reboot-reconciled");
+    }
     if (intent.phase !== "fencing" || current.currentBootId !== intent.bootId)
       return pending("fence-boot-or-intent-changed");
     if (current.state !== "idle" && !(current.state === "drain" && current.token === intent.token))

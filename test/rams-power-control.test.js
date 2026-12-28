@@ -109,3 +109,30 @@ test("guarded HIVE wake before pause observation waits for exact terminal provid
   assert.equal((await advanceRamsPower("resume",f.saved,f.io)).state,"online");
   assert.equal(f.saved,null);
 });
+
+
+test("pre-POST fencing can reconcile only an authenticated new idle boot",async()=>{
+  const f=fixture();
+  f.io.change=async()=>({safe:false});
+  assert.equal((await advanceRamsPower("pause",f.saved,f.io)).reason,"durable-idle-not-certified");
+  assert.equal(f.saved.phase,"fencing");
+  f.gate={...f.gate,currentBootId:"c".repeat(32),dependenciesReady:false};
+  assert.equal((await advanceRamsPower("resume",f.saved,f.io)).reason,"authenticated-readiness-unverified");
+  f.gate={...f.gate,dependenciesReady:true,state:"drain",token:f.saved.token,bootId:f.saved.bootId};
+  assert.equal((await advanceRamsPower("resume",f.saved,f.io)).reason,"fence-boot-or-intent-changed");
+  assert.equal(f.saved.phase,"fencing");
+  f.gate={state:"idle",currentBootId:"c".repeat(32),dependenciesReady:true};
+  assert.equal((await advanceRamsPower("resume",f.saved,f.io)).state,"online");
+  assert.equal(f.saved,null);
+  assert.deepEqual(f.sends,[]);
+});
+
+test("pre-POST reboot does not initiate a new pause in the same attempt",async()=>{
+  const f=fixture();
+  f.io.change=async()=>({safe:false});
+  await advanceRamsPower("pause",f.saved,f.io);
+  f.gate={state:"idle",currentBootId:"d".repeat(32),dependenciesReady:true};
+  assert.equal((await advanceRamsPower("pause",f.saved,f.io)).reason,"pre-pause-reboot-reconciled");
+  assert.equal(f.saved,null);
+  assert.deepEqual(f.sends,[]);
+});
