@@ -1,5 +1,4 @@
 import { SERVICE_NAME } from "./jobs.js";
-import {fetchThroughSage} from "./sage-egress.js";
 
 function cleanEnv(name) {
   const value = String(process.env[name] || "").trim();
@@ -15,7 +14,7 @@ export async function sendOperationalEvent(event) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetchThroughSage(webhookUrl, {
+    const response = await fetch(webhookUrl, {
       method: "POST",
       headers: {
         authorization: `Bearer ${webhookToken}`,
