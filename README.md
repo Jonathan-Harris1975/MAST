@@ -241,3 +241,17 @@ The existing public HTTPS origin remains the default until the migration is acce
 MAST remains an always-online Koyeb Worker with no public inbound ports. `AIMS_PRIVATE_MESH=true` selects a verified `http://aims.<app>.internal:3000` native encrypted Koyeb mesh origin; keep the flag off until the actual serving Worker authenticates health/readiness on that address. All AIMS jobs, pre-triggers, query/status reads, audit acceptance, and the existing weekday 02:00 Europe/London cache purge use this canonical origin without following redirects. The purge remains a single authenticated POST `/cloudflare/purge` with `purge_everything: true` and the existing semantic receipt checks; AIMS remains the only owner of its Cloudflare purge token. No second direct purge operation or new schedule is introduced.
 
 Do not route R2/S3 state, Koyeb provider ownership/power, external operational alerts, or sleeping HIVE's operator health through a new edge until their independent network and credential paths pass acceptance. Private interservice calls are not evidence of universal SAGE egress enforcement. Keep exact guarded RAMS power control, all existing schedules and security checks unchanged. Rollback requires restoring the previous explicit HTTPS AIMS origin and disabling the private flag together, after durable state and the single scheduler owner are verified.
+
+### SAGE controlled egress (disabled until acceptance)
+With both private native AIMS/RAMS origins selected, `MAST_SAGE_RUNTIME_ENABLED=true`
+routes the Koyeb provider and HIVE operational calls through the dedicated
+authenticated SAGE Edge operation contract. Reject unknown external destinations,
+redirects and unverified provider-write outcomes; no direct fallback. The
+existing weekday website purge remains an AIMS-owned private request.
+
+`MAST_SAGE_STATE_ENABLED=true` separately selects SAGE's narrow R2 state adapter
+for the existing metasystem keys and conditional power claims. It requires the
+runtime route, fixed state key configuration and successful actual CAS acceptance
+before activation. Never enable it simply because CI is green. Existing native
+R2 mode remains for explicit rollback, not an automatic failover. Test on
+isolated synthetic keys and keep the single-scheduler and RAMS power fences.
