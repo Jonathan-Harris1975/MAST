@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { dirname } from "node:path";
@@ -10,6 +11,7 @@ import { sendOperationalEvent } from "./alerts.js";
 import { evaluateResponsePolicy } from "./response-policy.js";
 import { advanceRamsPower } from "./rams-power-control.js";
 import { createPowerLedger, soleHealthyInstance, freshWakeRequest } from "./rams-power-ledger.js";
+import { advanceHiveWake, validHiveWakeRequest } from "./hive-wake-control.js";
 
 const MAILBOX_CLEANUP_JOB = "onecom-mailbox-cleanup";
 const CLEANUP_ACCOUNTS = ["info", "admin", "newsletter"];
@@ -821,6 +823,121 @@ export function serviceHealthUrl(serviceKey) {
   return configured || config.healthUrlFallback;
 }
 
+function hiveWakeEnabled() {
+  return process.env.HIVE_GUARDED_WAKE_ENABLED === "true";
+}
+
+const HIVE_WAKE_ROOT = "state/mast/scheduler-state.json";
+const HIVE_WAKE_KEYS = {
+  request: HIVE_WAKE_ROOT + "/hive-wake-request-v1.json",
+  receipt: HIVE_WAKE_ROOT + "/hive-wake-receipt-v1.json",
+  intent: HIVE_WAKE_ROOT + "/hive-wake-intent-v1.json",
+};
+let hiveWakeActive = false;
+let hiveReadyObservedAt = 0;
+
+async function hiveWakeIO() {
+  if (!sageStateEnabled() || !sageStateConfigured() || CONFIG.stateBackend !== "r2" ||
+      r2StateConfig.key !== HIVE_WAKE_ROOT) throw Error("hive-wake-requires-sage-durable-state");
+  const token=envSecret("KOYEB_TOKEN"), serviceId=cleanEnv("KOYEB_SERVICE_ID_HIVE");
+  const ownerId=cleanEnv("KOYEB_SERVICE_ID"), ownerInstance=cleanEnv("KOYEB_INSTANCE_ID");
+  const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  if(!token||!uuid.test(serviceId)||!uuid.test(ownerId)||!uuid.test(ownerInstance)||ownerId===serviceId)throw Error("hive-wake-identities-unverified");
+  const read=async key=>{
+    try{
+      const record=await stateClient().send(new GetObjectCommand({Bucket:r2StateConfig.bucket,Key:key}));
+      if(!record.ETag)throw Error("hive-wake-etag-unverified");
+      const raw=await record.Body.transformToString();
+      if(Buffer.byteLength(raw)>4096)throw Error("hive-wake-record-too-large");
+      return {etag:record.ETag,value:JSON.parse(raw)};
+    }catch(error){
+      if(error?.name==="NoSuchKey"||error?.$metadata?.httpStatusCode===404)return null;
+      throw error;
+    }
+  };
+  const api=(url,method="GET")=>fetchWithTimeout(url,{method,redirect:"error",
+    headers:{authorization:"Bearer "+token,"user-agent":USER_AGENT},
+    signal:AbortSignal.timeout(10000)},10000);
+  const instances=async id=>{
+    const url=new URL("https://app.koyeb.com/v1/instances");
+    url.searchParams.set("service_id",id);url.searchParams.set("limit","100");url.searchParams.set("offset","0");
+    for(const status of ["ALLOCATING","STARTING","HEALTHY","UNHEALTHY","STOPPING","SLEEPING"])url.searchParams.append("statuses",status);
+    const response=await api(url.href);
+    if(!response.ok)throw Error("hive-wake-provider-instances-unverified");
+    return response.json();
+  };
+  const assertOwner=async()=>{
+    if(!soleHealthyInstance(await instances(ownerId),ownerId,ownerInstance))throw Error("hive-wake-owner-not-exclusive");
+  };
+  const write=async(key,value,condition)=>{
+    await assertOwner();
+    const saved=await stateClient().send(new PutObjectCommand({Bucket:r2StateConfig.bucket,Key:key,
+      Body:JSON.stringify(value),ContentType:"application/json",CacheControl:"no-store",...condition}));
+    if(!saved?.ETag)throw Error("hive-wake-conditional-write-unverified");
+    const readback=await read(key);
+    if(!readback||readback.etag!==saved.ETag||JSON.stringify(readback.value)!==JSON.stringify(value))
+      throw Error("hive-wake-write-readback-unverified");
+  };
+  const providerUrl="https://app.koyeb.com/v1/services/"+serviceId;
+  return {
+    serviceId, assertOwner,
+    readRequest:()=>read(HIVE_WAKE_KEYS.request),
+    readReceipt:()=>read(HIVE_WAKE_KEYS.receipt),
+    readIntent:()=>read(HIVE_WAKE_KEYS.intent),
+    writeIntent:(value,condition)=>write(HIVE_WAKE_KEYS.intent,value,condition),
+    writeReceipt:(value,condition)=>write(HIVE_WAKE_KEYS.receipt,value,condition),
+    async provider(){
+      const response=await api(providerUrl);
+      if(!response.ok)throw Error("hive-wake-provider-service-unverified");
+      const data=await response.json();
+      return {service:data.service,instances:await instances(serviceId)};
+    },
+    async resume(){const response=await api(providerUrl+"/resume","POST");return response.ok;},
+  };
+}
+
+async function processGuardedHiveWake({scheduled=false,operator=false}={}) {
+  if(hiveWakeActive)return {state:"unknown",reason:"wake-in-progress"};
+  hiveWakeActive=true;
+  try{
+    const io=await hiveWakeIO();
+    const mailbox=await io.readRequest();
+    const valid=validHiveWakeRequest(mailbox?.value);
+    if(!valid&&!scheduled&&!operator)return null;
+    const now=Date.now();
+    const request=valid?mailbox.value:{version:1,service:"hive",requestId:randomUUID().replaceAll("-",""),
+      requestedAt:new Date(now).toISOString(),expiresAt:new Date(now+120000).toISOString()};
+    const previous=valid?await io.readReceipt():null;
+    // An already handled mailbox is not a reason to keep waking a service.
+    if(!scheduled&&!operator&&previous?.value?.requestId===request.requestId&&previous.value.state==="healthy")return null;
+    const result=await advanceHiveWake(request,io);
+    if(valid){
+      const latest=await io.readRequest();
+      if(latest?.etag===mailbox.etag&&validHiveWakeRequest(latest.value)){
+        await io.writeReceipt({version:1,service:"hive",requestId:request.requestId,
+          observedAt:new Date().toISOString(),state:result.state==="paused"?"unknown":result.state},
+          previous?{IfMatch:previous.etag}:{IfNoneMatch:"*"});
+      }
+    }
+    if(result.state==="healthy"){
+      // Provider health is not application readiness, and only SAGE-routed
+      // HIVE readiness may label the guarded lifecycle online.
+      const probe=await pingServiceHealth("hive");
+      hiveReadyObservedAt=probe.ok?Date.now():0;
+      setServiceLifecycle("hive",probe.ok?"online":"starting",{reason:probe.ok?"guarded-hive-ready":"guarded-hive-readiness-unverified"});
+    }else{
+      hiveReadyObservedAt=0;
+      setServiceLifecycle("hive","starting",{reason:result.reason||"guarded-hive-awaiting-provider"});
+    }
+    await saveState();
+    return result;
+  }catch{
+    hiveReadyObservedAt=0;
+    setServiceLifecycle("hive","starting",{reason:"guarded-hive-wake-unverified"});
+    return {state:"unknown",reason:"guarded-hive-wake-unverified"};
+  }finally{hiveWakeActive=false;}
+}
+
 function ramsPowerEnabled() {
   return process.env.RAMS_POWER_DRAIN_ENABLED === "true";
 }
@@ -986,6 +1103,16 @@ async function pingServiceHealth(serviceKey) {
       return { ok: ready && (gate?.state === "idle" || (gate?.state === "work" && gate.bootId === gate.currentBootId)), httpStatus: ready ? 200 : 503 };
     } catch { return { ok: false, reason: "authenticated-ready-gate-unverified" }; }
   }
+  if (serviceKey === "hive" && hiveWakeEnabled()) {
+    const bearer=envSecret("HIVE_ADMIN_BEARER_TOKEN");
+    if(!bearer||!sageStateConfigured())return {ok:false,reason:"guarded-hive-readiness-config-unverified"};
+    try{
+      const response=await fetchWithTimeout("https://liable-loreen-jonathanharris-57884580.koyeb.app/readyz",{
+        method:"GET",headers:{authorization:"Bearer "+bearer,"user-agent":USER_AGENT},redirect:"error",
+      },CONFIG.serviceHealthProbeTimeoutMs);
+      return {ok:response.status===200,httpStatus:response.status};
+    }catch{return {ok:false,reason:"guarded-hive-readiness-unverified"};}
+  }
   const url = serviceHealthUrl(serviceKey);
   if (!url) return { ok: false, reason: "health-url-not-configured" };
   try {
@@ -1036,6 +1163,7 @@ async function reconcileDueJobServiceReadiness(at = new Date()) {
   let changed = false;
 
   for (const serviceKey of required) {
+    if(serviceKey==="hive"&&hiveWakeEnabled())continue;
     const before = getServiceLifecycle(serviceKey);
     const probe = await pingServiceHealth(serviceKey);
     probes[serviceKey] = probe;
@@ -1106,6 +1234,11 @@ export async function requestServiceResume(serviceKey, { reason = "on-demand-req
   }
   await loadState();
   if (key === "rams" && ramsPowerEnabled()) return guardedRamsPower("resume");
+  if (key === "hive" && hiveWakeEnabled()) {
+    if (state.operator.maintenanceMode) return {ok:false,pending:true,service:key,reason:"maintenance-mode"};
+    const result=await processGuardedHiveWake({operator:true});
+    return {ok:result?.state==="healthy"&&getServiceLifecycle("hive")?.state==="online",pending:true,service:key,...result};
+  }
   const current = getServiceLifecycle(key);
   if (["online", "busy", "starting"].includes(current.state)) {
     return { ok: true, service: key, idempotent: true, ...current };
@@ -1162,6 +1295,7 @@ export async function requestServicePause(serviceKey, { reason = "on-demand-requ
   }
   await loadState();
   if (key === "rams" && ramsPowerEnabled()) return guardedRamsPower("pause");
+  if (key === "hive" && hiveWakeEnabled()) return {ok:false,pending:true,service:key,reason:"hive-session-drain-unverified"};
   const current = getServiceLifecycle(key);
   if (current.state === "busy") {
     return { ok: false, error: "service-busy", ...current };
@@ -1872,6 +2006,18 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
     };
   }
 
+  if (hiveWakeEnabled() && job.requiredServices?.includes("hive")) {
+    const control=await loadOperatorControl();
+    if(!control.maintenanceMode && (force || Date.now()-hiveReadyObservedAt>20_000))
+      await processGuardedHiveWake({scheduled:!force,operator:force});
+    if(control.maintenanceMode||!hiveReadyObservedAt||Date.now()-hiveReadyObservedAt>20_000||
+       getServiceLifecycle("hive")?.state!=="online"){
+      return {job:job.id,group:job.group,ok:false,pending:true,skipped:true,
+        reason:"guarded-hive-readiness-unverified",runKey,trigger,startedAt:startedAt.toISOString(),
+        finishedAt:new Date().toISOString(),durationMs:Date.now()-startedAt.getTime(),targetPath:job.targetPath};
+    }
+  }
+
   if (job.lifecycle?.service === "rams" && ramsPowerEnabled()) {
     const action = job.lifecycle.action;
     if (action === "pause" && job.oneOffAuditRole !== "pause" && holdRamsForOneOffAudit(at, state))
@@ -2305,6 +2451,12 @@ export async function runDueJobs({ at = new Date(), trigger = "scheduled-tick" }
     } catch {
       setServiceLifecycle("rams", "starting", { reason: "guarded-ledger-unverified" });
     }
+  }
+
+  if (hiveWakeEnabled() && !state.operator.maintenanceMode) {
+    const scheduled=state.operator.schedulerEnabled && jobs.some(job =>
+      job.requiredServices?.includes("hive") && jobScheduleDue(job,at,state));
+    await processGuardedHiveWake({scheduled});
   }
 
   // The R2 operator-control object is reserved for MAST's own maintenance/scheduler

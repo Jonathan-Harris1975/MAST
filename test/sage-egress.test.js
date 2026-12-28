@@ -42,3 +42,25 @@ test("R2 adapter preserves conditional operations and explicit protocol errors",
  await assert.rejects(client.send(new DeleteObjectCommand(params)),/sage-state-operation-denied/);
  await assert.rejects(client.send(new PutObjectCommand({Bucket:"metasystem",Key:root+"/rams-wake-request-v1.json",Body:"{}"})),/sage-state-key-denied/);
 });
+test("HIVE wake mailbox is read-only and the intent and receipt require exact conditional state routes",async()=>{
+ const observed=[];
+ const client=createSageStateClient(env,async(u,o)=>{
+  observed.push([u,o.method,o.headers.get("if-match"),o.headers.get("if-none-match")]);
+  return new Response(o.method==="GET"?"{}":null,{headers:{"x-sage-state-result":o.method==="GET"?"read":"written",etag:tag}});
+ });
+ const request={Bucket:"metasystem",Key:root+"/hive-wake-request-v1.json"};
+ const intent={Bucket:"metasystem",Key:root+"/hive-wake-intent-v1.json"};
+ const receipt={Bucket:"metasystem",Key:root+"/hive-wake-receipt-v1.json"};
+ await client.send(new GetObjectCommand(request));
+ await assert.rejects(client.send(new PutObjectCommand({...request,Body:"{}",IfNoneMatch:"*"})),/sage-state-key-denied/);
+ await assert.rejects(client.send(new PutObjectCommand({...intent,Body:"{}"})),/sage-hive-wake-condition-required/);
+ await assert.rejects(client.send(new PutObjectCommand({...receipt,Body:"{}",IfMatch:tag,IfNoneMatch:"*"})),/sage-hive-wake-condition-required/);
+ await client.send(new PutObjectCommand({...intent,Body:"{}",IfNoneMatch:"*"}));
+ await client.send(new PutObjectCommand({...receipt,Body:"{}",IfMatch:tag}));
+ assert.deepEqual(observed.map(([url,method,match,none])=>[url.split("/state/")[1],method,match,none]),
+  [["hive-wake","GET",null,null],["hive-wake-intent","PUT",null,"*"],["hive-wake-receipt","PUT",tag,null]]);
+});
+test("guarded HIVE cannot silently restore its public route if SAGE is disabled",async()=>{
+ const disabled={...env,MAST_SAGE_RUNTIME_ENABLED:"false",HIVE_GUARDED_WAKE_ENABLED:"true"};
+ await assert.rejects(fetchThroughSage("https://liable-loreen-jonathanharris-57884580.koyeb.app/readyz",{},disabled,()=>{throw Error("must-not-fetch");}),/guarded-hive-sage-required/);
+});
