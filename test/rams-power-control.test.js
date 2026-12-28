@@ -65,7 +65,14 @@ test("unconfirmed persistence never sends provider mutation",async()=>{
   await assert.rejects(advanceRamsPower("pause",f.saved,f.io));
   assert.deepEqual(f.sends,[]);
   assert.equal(f.gate.state,"drain");
-  // A resume can cancel a fence if a pause was never durably sent.
+  // A concurrent wake must not clear an admission that another process may
+  // still acquire. Once persistence is restored, finish the exact pause then wake.
+  f.io.persist=persist;
+  assert.equal((await advanceRamsPower("resume",f.saved,f.io)).reason,"pause-awaiting-provider");
+  assert.deepEqual(f.sends,["pause"]);
+  f.status="PAUSED"; await advanceRamsPower("resume",f.saved,f.io);
+  assert.deepEqual(f.sends,["pause","resume"]);
+  f.status="HEALTHY"; f.gate={...f.gate,currentBootId:"b".repeat(32)};
   assert.equal((await advanceRamsPower("resume",f.saved,f.io)).state,"online");
 });
 
@@ -87,4 +94,45 @@ test("external authorized wake is observed without a second provider resume",asy
   f.status="HEALTHY";f.gate={...f.gate,currentBootId:"c".repeat(32)};
   assert.equal((await advanceRamsPower("observe-resume",f.saved,f.io)).state,"online");
   assert.deepEqual(f.sends,["pause"]);
+});
+
+
+test("guarded HIVE wake before pause observation waits for exact terminal provider evidence",async()=>{
+  const f=fixture();
+  await advanceRamsPower("pause",f.saved,f.io);
+  assert.equal((await advanceRamsPower("resume",f.saved,f.io)).reason,"prior-pause-not-settled");
+  assert.deepEqual(f.sends,["pause"]);
+  f.status="PAUSED";
+  assert.equal((await advanceRamsPower("resume",f.saved,f.io)).reason,"resume-awaiting-provider");
+  assert.deepEqual(f.sends,["pause","resume"]);
+  f.status="HEALTHY"; f.gate={...f.gate,currentBootId:"c".repeat(32)};
+  assert.equal((await advanceRamsPower("resume",f.saved,f.io)).state,"online");
+  assert.equal(f.saved,null);
+});
+
+
+test("pre-POST fencing can reconcile only an authenticated new idle boot",async()=>{
+  const f=fixture();
+  f.io.change=async()=>({safe:false});
+  assert.equal((await advanceRamsPower("pause",f.saved,f.io)).reason,"durable-idle-not-certified");
+  assert.equal(f.saved.phase,"fencing");
+  f.gate={...f.gate,currentBootId:"c".repeat(32),dependenciesReady:false};
+  assert.equal((await advanceRamsPower("resume",f.saved,f.io)).reason,"authenticated-readiness-unverified");
+  f.gate={...f.gate,dependenciesReady:true,state:"drain",token:f.saved.token,bootId:f.saved.bootId};
+  assert.equal((await advanceRamsPower("resume",f.saved,f.io)).reason,"fence-boot-or-intent-changed");
+  assert.equal(f.saved.phase,"fencing");
+  f.gate={state:"idle",currentBootId:"c".repeat(32),dependenciesReady:true};
+  assert.equal((await advanceRamsPower("resume",f.saved,f.io)).state,"online");
+  assert.equal(f.saved,null);
+  assert.deepEqual(f.sends,[]);
+});
+
+test("pre-POST reboot does not initiate a new pause in the same attempt",async()=>{
+  const f=fixture();
+  f.io.change=async()=>({safe:false});
+  await advanceRamsPower("pause",f.saved,f.io);
+  f.gate={state:"idle",currentBootId:"d".repeat(32),dependenciesReady:true};
+  assert.equal((await advanceRamsPower("pause",f.saved,f.io)).reason,"pre-pause-reboot-reconciled");
+  assert.equal(f.saved,null);
+  assert.deepEqual(f.sends,[]);
 });
