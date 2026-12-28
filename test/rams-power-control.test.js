@@ -65,7 +65,14 @@ test("unconfirmed persistence never sends provider mutation",async()=>{
   await assert.rejects(advanceRamsPower("pause",f.saved,f.io));
   assert.deepEqual(f.sends,[]);
   assert.equal(f.gate.state,"drain");
-  // A resume can cancel a fence if a pause was never durably sent.
+  // A concurrent wake must not clear an admission that another process may
+  // still acquire. Once persistence is restored, finish the exact pause then wake.
+  f.io.persist=persist;
+  assert.equal((await advanceRamsPower("resume",f.saved,f.io)).reason,"pause-awaiting-provider");
+  assert.deepEqual(f.sends,["pause"]);
+  f.status="PAUSED"; await advanceRamsPower("resume",f.saved,f.io);
+  assert.deepEqual(f.sends,["pause","resume"]);
+  f.status="HEALTHY"; f.gate={...f.gate,currentBootId:"b".repeat(32)};
   assert.equal((await advanceRamsPower("resume",f.saved,f.io)).state,"online");
 });
 
@@ -87,4 +94,18 @@ test("external authorized wake is observed without a second provider resume",asy
   f.status="HEALTHY";f.gate={...f.gate,currentBootId:"c".repeat(32)};
   assert.equal((await advanceRamsPower("observe-resume",f.saved,f.io)).state,"online");
   assert.deepEqual(f.sends,["pause"]);
+});
+
+
+test("guarded HIVE wake before pause observation waits for exact terminal provider evidence",async()=>{
+  const f=fixture();
+  await advanceRamsPower("pause",f.saved,f.io);
+  assert.equal((await advanceRamsPower("resume",f.saved,f.io)).reason,"prior-pause-not-settled");
+  assert.deepEqual(f.sends,["pause"]);
+  f.status="PAUSED";
+  assert.equal((await advanceRamsPower("resume",f.saved,f.io)).reason,"resume-awaiting-provider");
+  assert.deepEqual(f.sends,["pause","resume"]);
+  f.status="HEALTHY"; f.gate={...f.gate,currentBootId:"c".repeat(32)};
+  assert.equal((await advanceRamsPower("resume",f.saved,f.io)).state,"online");
+  assert.equal(f.saved,null);
 });

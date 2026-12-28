@@ -9,7 +9,7 @@ export async function advanceRamsPower(action, intent, io) {
   if (!["pause", "resume", "observe-resume"].includes(action)) throw new Error("invalid RAMS power action");
   const provider = await io.provider();
   const status = provider.status;
-  if (action === "pause") {
+  if (action === "pause" || (action === "resume" && intent?.phase === "fencing")) {
     if (intent?.phase === "resume_sent") return pending("resume-in-progress");
     if (status === "PAUSED") {
       if (intent?.phase === "pause_sent") await io.persist({ ...intent, phase: "paused" });
@@ -31,9 +31,8 @@ export async function advanceRamsPower(action, intent, io) {
       return pending("foreign-work-or-drain-held");
     const acquired = await io.change("acquire", intent.token, intent.bootId);
     if (!acquired?.safe || acquired.token !== intent.token || acquired.currentBootId !== intent.bootId) {
-      // Only a verified negative gate read permits abandoning an unsubmitted intent.
-      const check = await io.gate();
-      if (check.state === "idle" || check.state === "work") await io.persist(null);
+      // Keep the exact admission token. An overlapping observer must never
+      // clear a fence while the original acquisition may still complete.
       return pending("durable-idle-not-certified");
     }
     intent = { ...intent, phase: "pause_sent" };
@@ -62,10 +61,10 @@ export async function advanceRamsPower(action, intent, io) {
     if (!intent?.token || current.token !== intent.token || current.bootId !== intent.bootId)
       return pending("foreign-or-unknown-drain");
     // A pause request was sent only after the drain committed; release on a
-    // verified new boot after provider resume, or cancel a never-sent pause.
+    // verified new boot after provider resume. A pending fence completes the
+    // pause protocol before wake; cancellation may race an in-flight admission.
     const cold = ["resume_sent", "paused"].includes(intent.phase) && current.currentBootId !== intent.bootId;
-    const cancelledBeforePause = intent.phase === "fencing";
-    if (!cold && !cancelledBeforePause) return pending("cold-boot-not-verified");
+    if (!cold) return pending("cold-boot-not-verified");
     const released = await io.change("release", intent.token, current.currentBootId);
     if (released?.released !== true || released.currentBootId !== current.currentBootId)
       return pending("drain-release-unverified");
@@ -74,6 +73,6 @@ export async function advanceRamsPower(action, intent, io) {
     return pending("durable-work-held");
   }
   if (!(await io.ready())) return pending("authenticated-readiness-unverified");
-  await io.persist(null);
+  if (intent) await io.persist(null);
   return done("online");
 }

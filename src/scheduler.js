@@ -8,6 +8,7 @@ import { publishingRecoverySignal } from "./publishing-recovery-signal.js";
 import { sendOperationalEvent } from "./alerts.js";
 import { evaluateResponsePolicy } from "./response-policy.js";
 import { advanceRamsPower } from "./rams-power-control.js";
+import { createPowerLedger, soleHealthyInstance, freshWakeRequest } from "./rams-power-ledger.js";
 
 const MAILBOX_CLEANUP_JOB = "onecom-mailbox-cleanup";
 const CLEANUP_ACCOUNTS = ["info", "admin", "newsletter"];
@@ -840,7 +841,45 @@ async function ramsPowerIO() {
     signal: AbortSignal.timeout(15_000),
   }, 15_000);
   const gateUrl = ramsUrl("/admin/lifecycle/power-gate");
+  const ownService = cleanEnv("KOYEB_SERVICE_ID");
+  const ownInstance = cleanEnv("KOYEB_INSTANCE_ID");
+  const intentKey = `${r2StateConfig.key}/rams-power-intent-v1.json`;
+  const wakeKey = `${r2StateConfig.key}/rams-wake-request-v1.json`;
+  const assertOwner = async () => {
+    const url = new URL("https://app.koyeb.com/v1/instances");
+    url.searchParams.set("service_id", ownService);
+    url.searchParams.set("limit", "100");
+    url.searchParams.set("offset", "0");
+    for (const status of ["ALLOCATING", "STARTING", "HEALTHY", "UNHEALTHY", "STOPPING", "SLEEPING", "ERROR"])
+      url.searchParams.append("statuses", status);
+    const response = await api(url.href, providerToken);
+    if (!response.ok || !soleHealthyInstance(await response.json(), ownService, ownInstance))
+      throw new Error("RAMS-power-owner-not-exclusive");
+  };
+  const ledger = createPowerLedger({
+    legacyIntent: () => state.ramsPowerIntent,
+    async read() {
+      try {
+        const response = await stateClient().send(new GetObjectCommand({ Bucket: r2StateConfig.bucket, Key: intentKey }));
+        return { etag: response.ETag, value: JSON.parse(await response.Body.transformToString()) };
+      } catch (error) {
+        if (error?.name !== "NoSuchKey" && error?.$metadata?.httpStatusCode !== 404) throw error;
+        return null;
+      }
+    },
+    async write(value, condition) {
+      await assertOwner();
+      return stateClient().send(new PutObjectCommand({ Bucket: r2StateConfig.bucket, Key: intentKey,
+        Body: JSON.stringify(value), ContentType: "application/json", CacheControl: "no-store", ...condition }));
+    },
+  });
   return {
+    assertOwner,
+    readIntent: ledger.readIntent,
+    async wakeRequested() {
+      const request = await readR2Json(wakeKey);
+      return freshWakeRequest(request);
+    },
     async provider() {
       const response = await api(providerUrl, providerToken);
       const parsed = response.ok ? await response.json() : null;
@@ -861,6 +900,7 @@ async function ramsPowerIO() {
       return data;
     },
     async change(action, token, bootId) {
+      await assertOwner();
       const response = await api(gateUrl, power, "POST", { action, token, bootId });
       // An explicit safety conflict is not an unknown mutation. Other errors
       // preserve the exact intent and fence for reconciliation.
@@ -869,6 +909,7 @@ async function ramsPowerIO() {
       return response.json();
     },
     async send(action, intent) {
+      await assertOwner();
       // Rolling MAST processes may share the same persisted phase. Only one
       // explicit R2 create-once winner can make the provider request.
       const identity = intent.token || intent.observedDeployment;
@@ -885,10 +926,12 @@ async function ramsPowerIO() {
         if (error?.$metadata?.httpStatusCode === 412 || error?.name === "PreconditionFailed") return;
         throw new Error("RAMS-provider-action-claim-unverified");
       }
+      await assertOwner();
       const response = await api(`${providerUrl}/${action}`, providerToken, "POST", {});
       if (!response.ok) throw new Error("RAMS-provider-write-unverified");
     },
     async persist(intent) {
+      await ledger.persist(intent);
       state.ramsPowerIntent = intent;
       // Gate acquisition and provider power calls are never sent until this
       // transition has been persisted; failed writes remain fail-closed.
@@ -905,6 +948,12 @@ async function guardedRamsPower(action) {
   ramsPowerActionActive = true;
   try {
     const io = await ramsPowerIO();
+    await io.assertOwner();
+    state.ramsPowerIntent = await io.readIntent();
+    // HIVE only requests wake through the private ledger. Never submit a new
+    // pause against a recent operator wake; finish an already-started fence.
+    if (action === "pause" && !state.ramsPowerIntent && await io.wakeRequested())
+      return { ok: false, pending: true, reason: "operator-wake-reserved", service: "rams" };
     const result = await advanceRamsPower(action, state.ramsPowerIntent, io);
     if (result.ok) {
       if (action === "observe-resume" && result.state === "standby") return { ...result, service: "rams" };
@@ -925,8 +974,9 @@ async function guardedRamsPower(action) {
 async function pingServiceHealth(serviceKey) {
   if (serviceKey === "rams" && ramsPowerEnabled()) {
     try {
-      if (state.ramsPowerIntent) return { ok: false, reason: "power-intent-held" };
       const io = await ramsPowerIO();
+      state.ramsPowerIntent = await io.readIntent();
+      if (state.ramsPowerIntent) return { ok: false, reason: "power-intent-held" };
       const ready = await io.ready();
       const gate = ready ? await io.gate() : null;
       return { ok: ready && (gate?.state === "idle" || (gate?.state === "work" && gate.bootId === gate.currentBootId)), httpStatus: ready ? 200 : 503 };
@@ -2220,6 +2270,19 @@ export async function runDueJobs({ at = new Date(), trigger = "scheduled-tick" }
   // deployed release instead of inferring from repository main.
   state.revision = resolveDeployedRevision();
   state.operator = await loadOperatorControl();
+
+  // Refresh the guarded ledger independently of older whole-snapshot writers.
+  // Inability to establish provider ownership may block RAMS power actions,
+  // never other production schedules.
+  if (ramsPowerEnabled()) {
+    try {
+      const io = await ramsPowerIO();
+      state.ramsPowerIntent = await io.readIntent();
+      if (!state.operator.maintenanceMode && await io.wakeRequested()) await guardedRamsPower("resume");
+    } catch {
+      setServiceLifecycle("rams", "starting", { reason: "guarded-ledger-unverified" });
+    }
+  }
 
   // The R2 operator-control object is reserved for MAST's own maintenance/scheduler
   // commands. HIVE performs user-requested AIMS/RAMS wake actions directly through
