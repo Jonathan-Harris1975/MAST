@@ -1,7 +1,7 @@
 export const DEFAULT_AIMS_BASE_URL = "https://zeroth-kara-jonathanharris-3296ed37.koyeb.app";
 
-function configuredOrigin(envName, fallback) {
-  const raw = String(process.env[envName] || fallback || "").trim();
+function configuredOrigin(envName, fallback, env = process.env) {
+  const raw = String(env[envName] || fallback || "").trim();
   if (!raw) throw new Error(`${envName} is required.`);
 
   const normalised = raw.replace(/\/+$/, "");
@@ -25,8 +25,23 @@ function configuredOrigin(envName, fallback) {
   return url.origin;
 }
 
-export function aimsBaseUrl() {
-  return configuredOrigin("AIMS_BASE_URL", DEFAULT_AIMS_BASE_URL);
+// Permit cleartext HTTP only within the explicitly selected encrypted Koyeb
+// native service mesh and only at the provisioned AIMS service port.
+export function isAimsPrivateMeshOrigin(origin) {
+  return /^http:\/\/aims\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.internal:3000$/.test(origin);
+}
+
+export function aimsBaseUrl(env = process.env) {
+  const origin = configuredOrigin("AIMS_BASE_URL", DEFAULT_AIMS_BASE_URL, env);
+  if (env.AIMS_PRIVATE_MESH === "true") {
+    if (!env.AIMS_BASE_URL || !isAimsPrivateMeshOrigin(origin)) {
+      throw new Error("AIMS_PRIVATE_MESH requires the provisioned AIMS internal service on port 3000");
+    }
+    if (String(env.AIMS_BASE_URL).trim().replace(/\/+$/, "") !== origin) {
+      throw new Error("AIMS_PRIVATE_MESH requires a canonical internal origin");
+    }
+  }
+  return origin;
 }
 
 export function aimsUrl(targetPath) {

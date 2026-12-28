@@ -364,6 +364,7 @@ assertProductionSecurityConfig({
   allowPublicManualRuns: ALLOW_PUBLIC_MANUAL_RUNS,
   stateStatus: startupState,
   aimsOrigin: aimsBaseUrl(),
+  aimsPrivateMesh: process.env.AIMS_PRIVATE_MESH === "true",
 });
 
 const server = http.createServer((req, res) => {
