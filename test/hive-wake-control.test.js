@@ -94,3 +94,27 @@ test("expired or malformed mailbox never calls provider",async()=>{
  assert.equal((await advanceHiveWake(request({expiresAt:new Date(now-1).toISOString()}),f.io)).state,"blocked");
  assert.equal(f.stats.providerReads,0);assert.equal(f.stats.posts,0);
 });
+
+test("actual service-wide xyz deployment proves healthy without resume; regional ID is not a substitute",async()=>{
+ const current={id:instance,service_id:id,xyz_deployment_id:dep,regional_deployment_id:id,status:"HEALTHY"};
+ const healthy=fake([state("HEALTHY",[current])]);
+ assert.deepEqual(await advanceHiveWake(request(),healthy.io),{state:"healthy"});
+ assert.equal(healthy.stats.owners,1);assert.equal(healthy.stats.posts,0);assert.equal(healthy.stats.writes,0);
+ const both=fake([state("HEALTHY",[{...current,deployment_id:dep}])]);
+ assert.deepEqual(await advanceHiveWake(request(),both.io),{state:"healthy"});
+ assert.equal(both.stats.posts,0);
+ const regionalOnly={id:instance,service_id:id,regional_deployment_id:dep,status:"HEALTHY"};
+ for(const wrong of [
+  regionalOnly,{...current,xyz_deployment_id:id,deployment_id:dep},{...current,deployment_id:id},
+  {...current,xyz_deployment_id:null,deployment_id:dep},{...current,deployment_id:null},
+  {...current,xyz_deployment_id:[dep]},{...current,xyz_deployment_id:"invalid"},
+  {...current,xyz_deployment_id:id,regional_deployment_id:dep},
+ ]){
+  const f=fake([state("HEALTHY",[wrong])]);
+  assert.deepEqual(await advanceHiveWake(request(),f.io),{state:"unknown"});
+  assert.equal(f.stats.posts,0);assert.equal(f.stats.writes,0);
+ }
+ const invalidActive=fake([state("HEALTHY",[current],{active_deployment_id:null})]);
+ assert.deepEqual(await advanceHiveWake(request(),invalidActive.io),{state:"unknown"});
+ assert.equal(invalidActive.stats.posts,0);
+});

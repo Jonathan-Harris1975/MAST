@@ -17,6 +17,20 @@ export function validHiveWakeIntent(value,serviceId){
     HEX.test(value.requestId)&&UUID.test(value.deploymentId)&&Number.isFinite(date(value.pausedAt))&&Number.isFinite(date(value.claimedAt))&&
     ["resume_claimed","resume_observed"].includes(value.phase);
 }
+// Koyeb instance records identify the service-wide deployment with
+// xyz_deployment_id. regional_deployment_id is a distinct regional object,
+// never evidence of the active service deployment. Retain the historical
+// deployment_id alias only when explicit, valid and non-conflicting.
+function matchesActiveDeployment(instance,active){
+  if(typeof active!=="string"||!UUID.test(active))return false;
+  const current=Object.hasOwn(instance,"xyz_deployment_id"),legacy=Object.hasOwn(instance,"deployment_id");
+  if(!current&&!legacy)return false;
+  if(current&&(typeof instance.xyz_deployment_id!=="string"||!UUID.test(instance.xyz_deployment_id)||
+    instance.xyz_deployment_id!==active))return false;
+  if(legacy&&(typeof instance.deployment_id!=="string"||!UUID.test(instance.deployment_id)||
+    instance.deployment_id!==active))return false;
+  return true;
+}
 export function verifiedHiveProvider(service,reply,serviceId){
   if(!UUID.test(serviceId||"")||service?.id!==serviceId||!Array.isArray(reply?.instances)||reply.offset!==0||
      !Number.isInteger(reply.count)||reply.count!==reply.instances.length||reply.count>100)return {state:"unknown"};
@@ -24,7 +38,7 @@ export function verifiedHiveProvider(service,reply,serviceId){
   if(!reply.instances.every(i=>i.service_id===serviceId&&UUID.test(i.id||"")&&statuses.has(i.status))||
      new Set(reply.instances.map(i=>i.id)).size!==reply.instances.length)return {state:"unknown"};
   if(service.status==="HEALTHY"&&reply.instances.length===1&&reply.instances[0].status==="HEALTHY"&&
-     UUID.test(service.active_deployment_id||"")&&reply.instances[0].deployment_id===service.active_deployment_id)
+     matchesActiveDeployment(reply.instances[0],service.active_deployment_id))
     return {state:"healthy"};
   if(service.status==="HEALTHY"&&reply.instances.length===1&&reply.instances[0].status==="SLEEPING")return {state:"blocked",reason:"native-sleeping-private-wake-unproven"};
   if(service.status==="SLEEPING")return {state:"blocked",reason:"native-sleeping-private-wake-unproven"};
