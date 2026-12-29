@@ -29,3 +29,53 @@ and exclusive provider instance discovery for MAST, and a private non-overlap
 migration, actual representative RAMS workload acceptance, durable gate
 readback, cold resume acceptance and no duplicate side effects. Direct-origin
 DAST stays until equivalent private controls and origin denial are verified.
+
+## Optional RAMS idle pause (default off)
+
+`RAMS_IDLE_PAUSE_ENABLED=true` is independent of ordinary scheduled audit
+power actions and only effective with the existing guarded power protocol.
+Activation is separate from code merge: prove there is no pre-existing
+unreconciled audit/repair/Council work before enabling; do not activate on a
+rolling or unverified MAST/RAMS deployment. Never enable with a public origin.
+
+An online RAMS candidate is checked at most once every five minutes in an
+otherwise idle MAST tick. Require a current authenticated idle gate with exact
+boot and transition IDs, its durable transition timestamp, verified ledger and
+lifecycle timestamps, and at least 60 minutes since the latest gate activity,
+ledger write, service wake, or owner wake reservation. Reject malformed wake
+rows. Protect the next 90 minutes of audit/pretrigger/wake work including HIVE's
+monthly Council propagation. Unknown active jobs and uncertain work hold the
+pause; ordinary schedules and recovery windows are retained.
+
+The existing CAS power-intent object gains an optional bounded activity array.
+Before dispatch, relevant MAST work retains an exact job/run-key reservation;
+only matching terminal-success evidence settles it. Failed, ambiguous and
+HTTP-202-only work remains held; no TTL, cleanup, or blind replay. A verified
+persisted exact settlement receipt can reconcile a failed settlement write.
+Pre-existing power intents are preserved; no extra R2 key, service, secret or
+permission. First adoption with no activity array establishes an empty durable
+baseline only after positive idle eligibility, then observes another cooldown.
+An owner must reconcile ambiguous or nonterminal work explicitly, not delete
+the marker merely because the process appears idle.
+
+This MAST candidate **cannot initiate an idle pause** until the private RAMS
+gate advertises `idleTransitionCAS:1`. The acquire request supplies the exact
+`expectedTransitionId` from the authenticated idle observation. RAMS must
+compare that ID inside its existing conditional acquisition, persist the
+predecessor ID on the drain, and return it as `expectedTransitionId` only
+for the same verified drain token and boot. A verified conflict must return
+HTTP 409 with `safe:false`, `reason:"idle-transition-changed"`, and the
+same expected transition and current boot ID. Older RAMS does not advertise
+this capability and cannot create a new idle fence. Missing, malformed or
+mismatched proof cannot send a provider pause. Ordinary manual/monthly
+acquisitions omit the new field, preserving compatibility. Never roll back
+to a pre-idle MAST image while an idle-specific intent is held.
+
+Fresh wake and schedule conditions are rechecked before the original CAS,
+before gate acquisition and before provider submission. Only the same
+invocation can cancel its new pre-provider fence (exact drain release when
+acquired); a surviving or ambiguous fence follows the original one-shot
+reconciliation. Once provider intent is persisted, a new wake waits until
+provider PAUSED is observed, then resumes through the existing controller.
+No provider pause POST is retried. Disable the idle flag for rollback; retain
+all state and existing guarded power / normal audit controls.
