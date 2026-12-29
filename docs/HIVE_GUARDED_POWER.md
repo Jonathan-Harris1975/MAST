@@ -28,18 +28,26 @@ inactivity, operational alert custody, and read-only provider configuration proo
   deployments and that resume uses the latest deployment configuration; the
   [generated provider API types](https://github.com/koyeb/koyeb-api-client-go/tree/main/api/v1/koyeb)
   place definition/metadata on the Deployment object. MAST's current
-  SAGE allowlist does not authorize deployment-detail reads. The production
-  adapter deliberately returns no release proof and holds all integrated power
-  actions. A separately authorized **single exact HIVE deployment read and
-  authenticated immutable release proof** must be independently implemented
-  and tested before this mode may be selected. No provider permission widened
-  by this change.
+  existing provider reads alone cannot establish the release. A separately
+  owner-approved fixed read-only SAGE release proof route obtains only the
+  exact currently verified HIVE deployment, hashes the immutable definition and
+  image locally within SAGE, and returns only `{serviceId,deploymentId,releaseHash}`.
+  The SAGE binding additionally pins the same nonsecret approved deployment
+  ID and owner-reviewed `HIVE_POWER_APPROVED_GIT_SHA` (exact 40 hex) for fixed
+  Git source `Jonathan-Harris1975/HIVE`; it independently verifies service ID,
+  deployment ID, provisioning source SHA and built/resolved SHA256 image digest.
+  Select `HIVE_POWER_RELEASE_PROOF_ENABLED=true` in MAST and both SAGE edge and
+  binding only after the route's exact scope and response are independently accepted. Default disabled or any
+  unavailable/denied/mismatched proof holds all integrated power actions.
+  Neither raw deployment definition, environment secrets nor arbitrary
+  deployment IDs are exposed to MAST. No additional provider credential.
 
 No new Koyeb service, Cloudflare Worker, D1 binding, database, public route or
 secret is introduced. MAST calls fixed
-`https://sage.jonathan-harris.online/v1/egress/mast/runtime/hive-power/{status|adopt|freeze|cancel|pause|paused|resume|reopen}`
-with the existing runtime identity. Only the exact guarded pause/resume sends
-the existing upstream provider credential to SAGE. All other provider control
+`https://sage.jonathan-harris.online/v1/egress/mast/runtime/hive-power/{status|release|adopt|freeze|cancel|pause|paused|resume|reopen}`
+with the existing runtime identity. Only the exact read-only release proof and guarded pause/resume send
+the existing upstream provider credential to SAGE. Release/status are GET
+with no body or query. All other provider control
 is denied for HIVE when selected. MAST reads the exact authenticated HIVE
 `/v1/runtime/boot-custody` over the native private route and fresh readiness;
 no public fallback, broad API or per-session provider credential.

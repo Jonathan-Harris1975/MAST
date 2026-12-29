@@ -142,14 +142,17 @@ export async function hivePowerControlRequest(action,body=null,env=process.env,f
   if(env.HIVE_POWER_CUSTODY_ENABLED!=="true"||env.HIVE_GUARDED_WAKE_ENABLED!=="true"||
     env.HIVE_PRIVATE_MESH!=="true"||!sageRuntimeEnabled(env)||!sageStateConfigured(env))
     throw Error("hive-power-sage-required");
-  const actions=new Set(["status","adopt","freeze","cancel","pause","paused","resume","reopen"]);
-  if(!actions.has(action)||action==="status"&&body!==null||
-    action!=="status"&&(!body||typeof body!=="object"||Array.isArray(body)))
+  const actions=new Set(["status","release","adopt","freeze","cancel","pause","paused","resume","reopen"]);
+  const readOnly=action==="status"||action==="release";
+  if(action==="release"&&env.HIVE_POWER_RELEASE_PROOF_ENABLED!=="true")
+    throw Error("hive-power-release-proof-not-selected");
+  if(!actions.has(action)||readOnly&&body!==null||
+    !readOnly&&(!body||typeof body!=="object"||Array.isArray(body)))
     throw Error("hive-power-control-request-denied");
-  const cfg=config(env), method=action==="status"?"GET":"POST";
+  const cfg=config(env), method=readOnly?"GET":"POST";
   const headers=new Headers({authorization:"Bearer "+cfg.token});
   if(method==="POST")headers.set("content-type","application/json");
-  if(action==="pause"||action==="resume"){
+  if(action==="pause"||action==="resume"||action==="release"){
     const token=String(env.KOYEB_TOKEN||"");
     if(!token.trim()||/^\{\{\s*secret\./i.test(token))throw Error("hive-power-provider-token-unverified");
     headers.set("x-sage-upstream-authorization","Bearer "+token);

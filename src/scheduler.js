@@ -904,9 +904,9 @@ async function hiveWakeIO() {
 }
 
 // Guarded HIVE cold custody is deliberately distinct from the legacy mailbox
-// provider mutation. The existing provider GETs expose IDs/status only. They
-// do not return authenticated deployment definition/image proof; do not infer
-// it from a matching UUID or invent additional provider API permissions.
+// provider mutation. The fixed SAGE release proof is the sole supplementary
+// read: independently verifies deployment definition/image, never transmits
+// raw provider data and cannot query an arbitrary deployment ID.
 async function hivePowerIO(io,{scheduled=false,operator=false,mailbox}={}){
   if(!hivePowerSelected()||!hiveWakeEnabled()||process.env.HIVE_PRIVATE_MESH!=="true")
     throw Error("hive-power-configuration-unverified");
@@ -927,10 +927,12 @@ async function hivePowerIO(io,{scheduled=false,operator=false,mailbox}={}){
     ...io, now:()=>Date.now(),hold,
     expectedRelease:{deploymentId:cleanEnv("HIVE_POWER_APPROVED_DEPLOYMENT_ID"),
       releaseHash:cleanEnv("HIVE_POWER_APPROVED_RELEASE_HASH")},
-    // No scoped endpoint can supply the definition/image evidence today.
-    // Future approved read-only deployment proof must be wired independently;
-    // until then adoption, pause, resume and reopen remain unavailable.
-    releaseProof:async()=>null,
+    // SAGE reads and hashes the exact currently verified deployment only.
+    // Disabled, malformed, denied or unavailable proof never grants power.
+    async releaseProof(){
+      if(process.env.HIVE_POWER_RELEASE_PROOF_ENABLED!=="true")return null;
+      try{return await hivePowerControlRequest("release");}catch{return null;}
+    },
     status:()=>hivePowerControlRequest("status"),
     action:(action,body)=>hivePowerControlRequest(action,body),
     async boot(){
