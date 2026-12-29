@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { jobs } from "../src/jobs.js";
 import { isTimedJobDue } from "../src/scheduler.js";
-import { idleAdmission, idleScheduleHold, jobUsesRams, completedActivityEntry, IDLE_COOLDOWN_MS } from "../src/rams-idle-control.js";
+import { reconcileStaleIdleBoot, idleAdmission, idleScheduleHold, jobUsesRams, completedActivityEntry, IDLE_COOLDOWN_MS } from "../src/rams-idle-control.js";
 import { createPowerLedger } from "../src/rams-power-ledger.js";
 import { advanceRamsPower } from "../src/rams-power-control.js";
 
@@ -177,4 +177,54 @@ test("older RAMS or missing exact expected-transition proof cannot send provider
   assert.equal((await advanceRamsPower("pause", unverified.intent, unverified.io)).reason, "durable-idle-not-certified");
   assert.equal(unverified.intent.phase, "fencing"); assert.deepEqual(unverified.sends, []);
   assert.equal(unverified.intent.idleExpectedTransitionId, transition);
+});
+
+test("stale boot reconciliation is exact, does not call provider, and restarts cooldown", async () => {
+  const stale = { ...gate, bootId: "d".repeat(32), idleBootReconcileCAS: 1 };
+  let current = structuredClone(stale), changes = 0;
+  const io = { gate: async () => structuredClone(current), clear: async () => true,
+    change: async (action, token, bootId, expectedTransitionId) => {
+      changes++;
+      assert.equal(action, "reconcile-idle");
+      assert.match(token, /^[a-f0-9]{32}$/);
+      assert.equal(bootId, stale.currentBootId);
+      assert.equal(expectedTransitionId, stale.transitionId);
+      current = { ...gate, idleBootReconcileCAS: 1, transitionId: "e".repeat(32), recordedAt: at.toISOString() };
+      return { reconciled: true, currentBootId: bootId, expectedTransitionId, transitionId: current.transitionId, recordedAt: current.recordedAt };
+    } };
+  assert.equal(await reconcileStaleIdleBoot(input({ gate: stale, io })), true);
+  assert.equal(changes, 1);
+  assert.equal(idleAdmission(input({ gate: current })).reason, "idle-cooldown");
+  assert.equal(await reconcileStaleIdleBoot(input({ gate: stale, io })), false);
+  assert.equal(changes, 1);
+  for (const override of [
+    { scheduleHold: "unknown" }, { observation: { ...observation, activities: [{ jobId: "audit" }] } },
+    { observation: { ...observation, intent: { phase: "fencing" } } },
+    { wake: { ...wake, requestedAt: at.toISOString() } },
+    { gate: { ...stale, state: "drain" } }, { gate: { ...stale, idleBootReconcileCAS: undefined } },
+    { io: { ...io, clear: async () => false } },
+  ]) {
+    current = stale;
+    assert.equal(await reconcileStaleIdleBoot(input({ gate: stale, io, ...override })), false);
+    assert.equal(changes, 1);
+  }
+  current = stale;
+  const failed = { ...io, change: async () => { throw new Error("unknown"); } };
+  await assert.rejects(reconcileStaleIdleBoot(input({ gate: stale, io: failed })), /unknown/);
+  assert.equal(changes, 1);
+});
+
+test("reconciliation-only flag defaults off and its no-work tick cannot submit provider actions", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(new URL("../src/scheduler.js", import.meta.url), "utf8");
+  const env = await readFile(new URL("../.env.example", import.meta.url), "utf8");
+  assert.match(env, /^RAMS_IDLE_PAUSE_ENABLED=false$/m);
+  assert.match(env, /^RAMS_IDLE_BOOT_RECONCILE_ENABLED=false$/m);
+  const branch = source.split("function ramsIdleBootReconcileEnabled()")[1].split("let lastIdleCheckAt")[0];
+  assert.ok(branch.includes('process.env.RAMS_IDLE_BOOT_RECONCILE_ENABLED === "true"'));
+  assert.ok(!branch.includes("ramsIdlePauseEnabled"));
+  assert.match(branch, /await io.assertOwner\(\)/);
+  assert.match(branch, /await io.provider\(\)\)\.status !== "HEALTHY"/);
+  assert.doesNotMatch(branch, /advanceRamsPower|io\.send\(|io\.persist\(/);
+  assert.match(source, /if \(!await maybeReconcileRamsBoot\(\)\) await maybePauseIdleRams\(\)/);
 });
