@@ -1061,11 +1061,11 @@ test("monthly HIVE repository refresh is independent of audit success and awaits
   assert.deepEqual(job.asyncStatus.pendingStatuses, ["accepted", "running"]);
   assert.deepEqual(job.asyncStatus.failureStatuses, ["completed-with-failures", "failed"]);
   assert.deepEqual(HIVE_GOVERNED_REPOSITORIES, [
-    "HIVE", "HIVE-UI", "AIMS", "AIMS-UI", "RAMS", "MAST", "IRS", "Website",
+    "SAGE", "HIVE", "HIVE-UI", "AIMS", "AIMS-UI", "RAMS", "MAST", "IRS", "Website",
   ]);
   const terminalChecks = job.asyncStatus.terminalResponsePolicy.checks;
-  assert.ok(terminalChecks.some((check) => check.type === "equals" && check.path === "repository_count" && check.value === 8));
-  assert.ok(terminalChecks.some((check) => check.type === "equals" && check.path === "completed_count" && check.value === 8));
+  assert.ok(terminalChecks.some((check) => check.type === "equals" && check.path === "repository_count" && check.value === 9));
+  assert.ok(terminalChecks.some((check) => check.type === "equals" && check.path === "completed_count" && check.value === 9));
   assert.ok(terminalChecks.some((check) => check.type === "equals" && check.path === "failed_count" && check.value === 0));
   const catalogueCheck = terminalChecks.find((check) => check.type === "arrayKeySetEquals");
   assert.deepEqual(catalogueCheck.values, HIVE_GOVERNED_REPOSITORIES);

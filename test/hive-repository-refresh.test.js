@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 
 const EXPECTED_REPOSITORIES = [
-  "HIVE", "HIVE-UI", "AIMS", "AIMS-UI", "RAMS", "MAST", "IRS", "Website",
+  "SAGE", "HIVE", "HIVE-UI", "AIMS", "AIMS-UI", "RAMS", "MAST", "IRS", "Website",
 ];
 
 function listen(server) {
@@ -38,7 +38,7 @@ function completedPayload(repositoryIds = EXPECTED_REPOSITORIES) {
   };
 }
 
-test("MAST waits for HIVE refresh completion, validates all eight repositories, and blocks overlap", async () => {
+test("MAST waits for HIVE refresh completion, validates all nine repositories, and blocks overlap", async () => {
   const tempDir = await mkdtemp(path.join(os.tmpdir(), "mast-hive-refresh-"));
   let postCalls = 0;
   let statusCalls = 0;
@@ -97,8 +97,8 @@ test("MAST waits for HIVE refresh completion, validates all eight repositories, 
     assert.equal(first.status, 202);
     assert.equal(first.asyncJob.status, "completed");
     assert.equal(first.asyncJob.terminalResponsePolicy.ok, true);
-    assert.equal(first.asyncJob.repository_count, 8);
-    assert.equal(first.asyncJob.completed_count, 8);
+    assert.equal(first.asyncJob.repository_count, 9);
+    assert.equal(first.asyncJob.completed_count, 9);
     assert.equal(first.asyncJob.failed_count, 0);
   } finally {
     releaseTerminal?.();
@@ -110,7 +110,7 @@ test("MAST waits for HIVE refresh completion, validates all eight repositories, 
 test("MAST fails closed when HIVE reports completed but omits a governed repository", async () => {
   const tempDir = await mkdtemp(path.join(os.tmpdir(), "mast-hive-refresh-partial-"));
   let postCalls = 0;
-  const partialRepositories = EXPECTED_REPOSITORIES.filter((id) => id !== "Website");
+  const partialRepositories = EXPECTED_REPOSITORIES.filter((id) => id !== "SAGE");
   const server = http.createServer((req, res) => {
     if (req.method === "POST" && req.url === "/v1/repositories/refresh-all") {
       postCalls += 1;
@@ -120,9 +120,9 @@ test("MAST fails closed when HIVE reports completed but omits a governed reposit
     }
     if (req.method === "GET" && req.url === "/v1/repositories/refresh-jobs/refresh-123") {
       const payload = completedPayload(partialRepositories);
-      // Simulate an upstream defect that incorrectly labels a seven-repository run completed.
-      payload.repository_count = 7;
-      payload.completed_count = 7;
+      // Simulate an upstream defect that incorrectly labels a eight-repository run completed.
+      payload.repository_count = 8;
+      payload.completed_count = 8;
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify(payload));
       return;
@@ -149,7 +149,7 @@ test("MAST fails closed when HIVE reports completed but omits a governed reposit
     const first = await runJob(job, { at, trigger: "test", force: false });
     assert.equal(first.ok, false);
     assert.equal(first.asyncFailure.status, "completed");
-    assert.match(first.asyncFailure.error, /all eight governed repositories/i);
+    assert.match(first.asyncFailure.error, /all nine governed repositories/i);
     assert.equal(first.asyncFailure.responsePolicy.ok, false);
 
     const second = await runJob(job, { at, trigger: "test", force: false });

@@ -44,6 +44,7 @@ const COMMS_QUARANTINE_REVIEW_CATCH_UP_MINUTES = Math.max(0, Number(process.env.
 const COMMS_QUARANTINE_TIDY_TIME = String(process.env.MAST_COMMS_QUARANTINE_TIDY_TIME || "08:00");
 const COMMS_QUARANTINE_TIDY_CATCH_UP_MINUTES = Math.max(0, Number(process.env.MAST_COMMS_QUARANTINE_TIDY_CATCH_UP_MINUTES || 720));
 export const HIVE_GOVERNED_REPOSITORIES = Object.freeze([
+  "SAGE",
   "HIVE",
   "HIVE-UI",
   "AIMS",
@@ -1434,7 +1435,7 @@ const hiveGovernanceWeeklyJobs = [
         {
           type: "arrayKeySetEquals", path: "report.repositories", key: "repository",
           values: HIVE_GOVERNED_REPOSITORIES.map((repository) => repository === "Website" ? "jonathan-harris-website" : repository),
-          message: "HIVE lifecycle report does not cover the exact eight-repository catalogue.",
+          message: "HIVE lifecycle report does not cover the exact nine-repository catalogue.",
         },
         { type: "arrayEveryEquals", path: "report.repositories", key: "report_created", value: true, message: "One or more repository overview files was not created." },
       ],
@@ -1505,15 +1506,15 @@ const hiveRepositoryMonthlyRefresh = hiveJob({
     terminalResponsePolicy: {
       checks: [
         { type: "equals", path: "ok", value: true, message: "HIVE repository refresh terminal payload reported ok=false." },
-        { type: "equals", path: "repository_count", value: HIVE_GOVERNED_REPOSITORIES.length, message: "HIVE repository refresh did not cover all eight governed repositories." },
-        { type: "equals", path: "completed_count", value: HIVE_GOVERNED_REPOSITORIES.length, message: "HIVE repository refresh did not complete all eight governed repositories." },
+        { type: "equals", path: "repository_count", value: HIVE_GOVERNED_REPOSITORIES.length, message: "HIVE repository refresh did not cover all nine governed repositories." },
+        { type: "equals", path: "completed_count", value: HIVE_GOVERNED_REPOSITORIES.length, message: "HIVE repository refresh did not complete all nine governed repositories." },
         { type: "equals", path: "failed_count", value: 0, message: "HIVE repository refresh reported one or more failed repositories." },
         {
           type: "arrayKeySetEquals",
           path: "results",
           key: "repository_id",
           values: HIVE_GOVERNED_REPOSITORIES,
-          message: "HIVE repository refresh terminal results did not contain the exact governed eight-repository catalogue.",
+          message: "HIVE repository refresh terminal results did not contain the exact governed nine-repository catalogue.",
         },
         { type: "arrayEveryEquals", path: "results", key: "ok", value: true, message: "HIVE repository refresh terminal results contain a failed repository." },
       ],
