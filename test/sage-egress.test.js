@@ -145,3 +145,39 @@ test("HIVE guarded power uses only fixed SAGE control and authenticated private 
  await assert.rejects(hivePowerControlRequest("pause",payload,selected,async()=>{lost++;throw Error("unknown");}),/unknown/);
  assert.equal(lost,1);assert.equal(calls.length,6);
 });
+
+test("rollout adapter permits only the explicit owner phase, exact token and fixed SAGE route",async()=>{
+ const origin="http://hive.liable-loreen.internal:8000",id="a".repeat(32);
+ const selected={...env,HIVE_PRIVATE_MESH:"true",HIVE_BASE_URL:origin,HIVE_HEALTH_URL:origin+"/livez",
+   OPS_ALERT_WEBHOOK_URL:origin+"/v1/ops/events",HIVE_POWER_CUSTODY_ENABLED:"true",
+   HIVE_POWER_RELEASE_PROOF_ENABLED:"true",HIVE_GUARDED_WAKE_ENABLED:"true",
+   HIVE_POWER_ROLLOUT_ENABLED:"true",HIVE_POWER_ROLLOUT_ID:id,
+   KOYEB_SERVICE_ID_HIVE:"22222222-2222-2222-2222-222222222222",KOYEB_TOKEN:"fixture-provider-credential"};
+ const payload={revision:1,bootId:"b".repeat(32),deploymentId:"33333333-3333-3333-3333-333333333333",
+   instanceId:"44444444-4444-4444-4444-444444444444",releaseHash:"b".repeat(64),drainToken:id};
+ const actual=[];
+ const fake=async(url,options)=>{actual.push({url,options});return Response.json({ok:true});};
+ for(const phase of ["prepare","commit","cancel","rebind"]){
+   const current={...selected,HIVE_POWER_ROLLOUT_PHASE:phase};
+   const body=phase==="rebind"?{...payload,newBootId:"c".repeat(32),newInstanceId:"55555555-5555-5555-5555-555555555555",
+     newDeploymentId:"66666666-6666-6666-6666-666666666666",newReleaseHash:"c".repeat(64)}:payload;
+   await hivePowerControlRequest(phase+"-rollout",body,current,fake);
+   const {url,options}=actual.at(-1);
+   assert.equal(url,selected.MAST_SAGE_EDGE_URL+"/v1/egress/mast/runtime/hive-power/"+phase+"-rollout");
+   assert.equal(options.method,"POST");assert.equal(options.redirect,"error");
+   assert.equal(options.headers.get("x-sage-upstream-authorization"),"Bearer "+selected.KOYEB_TOKEN);
+   assert.deepEqual(JSON.parse(options.body),body);
+   await assert.rejects(hivePowerControlRequest(phase+"-rollout",{...body,drainToken:"d".repeat(32)},current,fake),/intent-unverified/);
+   await assert.rejects(hivePowerControlRequest(phase+"-rollout",body,{...current,HIVE_POWER_ROLLOUT_ENABLED:"false"},fake),/intent-unverified/);
+   await assert.rejects(hivePowerControlRequest(phase+"-rollout",body,{...current,HIVE_POWER_RELEASE_PROOF_ENABLED:"false"},fake),/intent-unverified/);
+   await assert.rejects(hivePowerControlRequest("pause",body,current,fake),/regular-power-denied/);
+   await assert.rejects(hivePowerControlRequest("resume",body,current,fake),/regular-power-denied/);
+ }
+ await assert.rejects(hivePowerControlRequest("commit-rollout",payload,{...selected,HIVE_POWER_ROLLOUT_PHASE:"prepare"},fake),/intent-unverified/);
+ const invalid={...selected,HIVE_POWER_ROLLOUT_ENABLED:"typo",HIVE_POWER_ROLLOUT_ID:"",HIVE_POWER_ROLLOUT_PHASE:""};
+ await assert.rejects(hivePowerControlRequest("pause",payload,invalid,fake),/regular-power-denied/);
+ assert.equal(actual.length,4);
+ const old="https://app.koyeb.com/v1/services/"+selected.KOYEB_SERVICE_ID_HIVE+"/resume";
+ await assert.rejects(fetchThroughSage(old,{method:"POST"},{...selected,HIVE_POWER_CUSTODY_ENABLED:"false"},fake),/legacy-mutation-denied/);
+ await assert.rejects(fetchThroughSage(old,{method:"POST"},{...invalid,HIVE_POWER_CUSTODY_ENABLED:"false"},fake),/legacy-mutation-denied/);
+});
