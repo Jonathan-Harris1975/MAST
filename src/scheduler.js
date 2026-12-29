@@ -13,6 +13,8 @@ import { advanceRamsPower } from "./rams-power-control.js";
 import { createPowerLedger, soleHealthyInstance, freshWakeRequest, wakeRequestTime } from "./rams-power-ledger.js";
 import { reconcileStaleIdleBoot, idleAdmission, idleScheduleHold, jobUsesRams, completedActivityEntry, IDLE_CHECK_INTERVAL_MS, IDLE_COOLDOWN_MS } from "./rams-idle-control.js";
 import { advanceHiveWake, validHiveWakeRequest } from "./hive-wake-control.js";
+import { advanceVaultWake, validVaultWakeReceipt } from "./vault-wake-control.js";
+import { createVaultWakeIO, vaultWakeEnabled } from "./vault-wake-io.js";
 
 const MAILBOX_CLEANUP_JOB = "onecom-mailbox-cleanup";
 const CLEANUP_ACCOUNTS = ["info", "admin", "newsletter"];
@@ -937,6 +939,30 @@ async function processGuardedHiveWake({scheduled=false,operator=false}={}) {
     setServiceLifecycle("hive","starting",{reason:"guarded-hive-wake-unverified"});
     return {state:"unknown",reason:"guarded-hive-wake-unverified"};
   }finally{hiveWakeActive=false;}
+}
+
+// Explicit owner mailbox only, never a scheduled/ordinary HIVE login wake.
+// Run independently of publishing work; a slow provider observation cannot
+// hold the main tick. Durable conditional claims survive any process exit.
+let vaultWakeActive=false;
+async function processGuardedVaultWake(){
+  if(vaultWakeActive)return;
+  vaultWakeActive=true;
+  try{
+    if(CONFIG.stateBackend!=="r2"||!sageStateConfigured())return;
+    const io=createVaultWakeIO({client:stateClient(),bucket:r2StateConfig.bucket,stateKey:r2StateConfig.key,providerFetch:fetchWithTimeout});
+    const request=await io.readRequest();
+    if(!request)return;
+    const previous=await io.readReceipt(request);
+    if(previous?.value.state==="ready"&&validVaultWakeReceipt(previous.value,request))return;
+    let result;
+    try{result=await advanceVaultWake(request,io);}
+    catch{result={version:1,service:"vault-pair",actor:"hive-owner",requestId:request.requestId,
+      observedAt:new Date().toISOString(),state:"unknown",reason:"vault-controller-unverified",providerPauseSafe:false,
+      transport:null,crypto:null,proof:null};}
+    await io.writeReceipt(request,result,previous);
+  }catch{/* Exact receipt or durable claim remains authoritative; no automatic replay. */}
+  finally{vaultWakeActive=false;}
 }
 
 function ramsPowerEnabled() {
@@ -2638,6 +2664,8 @@ export async function runDueJobs({ at = new Date(), trigger = "scheduled-tick" }
       job.requiredServices?.includes("hive") && jobScheduleDue(job,at,state));
     await processGuardedHiveWake({scheduled});
   }
+
+  if (vaultWakeEnabled() && !state.operator.maintenanceMode) void processGuardedVaultWake();
 
   // The R2 operator-control object is reserved for MAST's own maintenance/scheduler
   // commands. HIVE performs user-requested AIMS/RAMS wake actions directly through
