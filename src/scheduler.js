@@ -10,7 +10,8 @@ import { publishingRecoverySignal } from "./publishing-recovery-signal.js";
 import { sendOperationalEvent } from "./alerts.js";
 import { evaluateResponsePolicy } from "./response-policy.js";
 import { advanceRamsPower } from "./rams-power-control.js";
-import { createPowerLedger, soleHealthyInstance, freshWakeRequest } from "./rams-power-ledger.js";
+import { createPowerLedger, soleHealthyInstance, freshWakeRequest, wakeRequestTime } from "./rams-power-ledger.js";
+import { idleAdmission, idleScheduleHold, jobUsesRams, completedActivityEntry, IDLE_CHECK_INTERVAL_MS, IDLE_COOLDOWN_MS } from "./rams-idle-control.js";
 import { advanceHiveWake, validHiveWakeRequest } from "./hive-wake-control.js";
 
 const MAILBOX_CLEANUP_JOB = "onecom-mailbox-cleanup";
@@ -941,6 +942,9 @@ async function processGuardedHiveWake({scheduled=false,operator=false}={}) {
 function ramsPowerEnabled() {
   return process.env.RAMS_POWER_DRAIN_ENABLED === "true";
 }
+function ramsIdlePauseEnabled() {
+  return ramsPowerEnabled() && process.env.RAMS_IDLE_PAUSE_ENABLED === "true";
+}
 
 async function ramsPowerIO() {
   // Do not send power credentials to a public or redirected origin.
@@ -997,6 +1001,11 @@ async function ramsPowerIO() {
   return {
     assertOwner,
     readIntent: ledger.readIntent,
+    observation: ledger.observation,
+    baselineActivities: ledger.baselineActivities,
+    reserveActivity: ledger.reserveActivity,
+    settleActivity: ledger.settleActivity,
+    async readWake() { return readR2Json(wakeKey); },
     async wakeRequested() {
       const request = await readR2Json(wakeKey);
       return freshWakeRequest(request);
@@ -1020,12 +1029,19 @@ async function ramsPowerIO() {
         throw new Error("RAMS-power-gate-unverified");
       return data;
     },
-    async change(action, token, bootId) {
+    async change(action, token, bootId, expectedTransitionId) {
       await assertOwner();
-      const response = await api(gateUrl, power, "POST", { action, token, bootId });
+      const response = await api(gateUrl, power, "POST", { action, token, bootId,
+        ...(expectedTransitionId ? { expectedTransitionId } : {}) });
       // An explicit safety conflict is not an unknown mutation. Other errors
       // preserve the exact intent and fence for reconciliation.
-      if (response.status === 409) return { safe: false };
+      if (response.status === 409) {
+        if (!expectedTransitionId) return { safe: false };
+        const body = await response.json().catch(() => null);
+        return body?.safe === false && body.reason === "idle-transition-changed"
+          && body.currentBootId === bootId && body.expectedTransitionId === expectedTransitionId
+          ? body : { safe: false };
+      }
       if (!response.ok) throw new Error("RAMS-power-gate-write-unverified");
       return response.json();
     },
@@ -1062,9 +1078,56 @@ async function ramsPowerIO() {
   };
 }
 
+// Local active/pending lanes plus exact catalogued schedule and retained
+// receipts are supplementary; the independent conditional power ledger is
+// the durable authority across process restarts.
+function ramsScheduleHold(at = new Date()) {
+  const activeJobIds = [...new Set([...runningJobs, ...activeExecutionLanes.values(), ...pendingExecutionLanes.values()])];
+  return idleScheduleHold({ catalogue: jobs, activeJobIds, state, at,
+    isDue: (job, candidate, snapshot) => job.schedule?.type === "interval"
+      ? isIntervalJobDue(job, candidate, snapshot) : isTimedJobDue(job, candidate, snapshot),
+    isSettledRecovery: monthlyRecoverySettled });
+}
+async function idleControlHold() {
+  const current = await loadOperatorControl();
+  if (!current.schedulerEnabled || current.maintenanceMode) return "idle-operator-paused";
+  if (current.commands?.length)
+    return "idle-operator-command-pending";
+  return ramsScheduleHold();
+}
+async function idleWakeAndScheduleClear(io) {
+  try {
+    if (await idleControlHold()) return false;
+    const now = Date.now();
+    const wakeAt = wakeRequestTime(await io.readWake(), now);
+    return wakeAt === null || Number.isFinite(wakeAt) && now - wakeAt >= IDLE_COOLDOWN_MS;
+  } catch { return false; } // No permission to submit on an unreadable wake/control row.
+}
+async function reserveRamsActivity(job, runKey) {
+  if (!ramsIdlePauseEnabled() || jobUsesRams(job, jobs) !== true || job.lifecycle) return null;
+  const io = await ramsPowerIO();
+  await io.assertOwner();
+  await io.readIntent();
+  return io.reserveActivity(job.id, runKey);
+}
+async function settleRamsActivity(entry) {
+  if (!entry) return;
+  const io = await ramsPowerIO();
+  await io.assertOwner();
+  await io.readIntent();
+  await io.settleActivity(entry);
+}
+let lastIdleCheckAt = 0;
+async function maybePauseIdleRams() {
+  if (!ramsIdlePauseEnabled() || state.ramsPowerIntent || getServiceLifecycle("rams")?.state !== "online"
+    || Date.now() - lastIdleCheckAt < IDLE_CHECK_INTERVAL_MS || ramsScheduleHold()) return;
+  lastIdleCheckAt = Date.now();
+  await guardedRamsPower("pause", { idle: true });
+}
+
 let ramsPowerActionActive = false;
 let lastRamsStandbyObservation = 0;
-async function guardedRamsPower(action) {
+async function guardedRamsPower(action, { idle = false } = {}) {
   if (ramsPowerActionActive) return { ok: false, pending: true, reason: "power-action-in-progress" };
   ramsPowerActionActive = true;
   try {
@@ -1075,11 +1138,64 @@ async function guardedRamsPower(action) {
     // pause against a recent operator wake; finish an already-started fence.
     if (action === "pause" && !state.ramsPowerIntent && await io.wakeRequested())
       return { ok: false, pending: true, reason: "operator-wake-reserved", service: "rams" };
+    if (idle && !state.ramsPowerIntent && io.observation().activities?.length) {
+      // Crash or CAS failure after a terminal result cannot strand idle
+      // forever. Only the exact persisted success receipt can settle one
+      // matching reservation, and settlement itself restarts cooldown.
+      const entry = completedActivityEntry(io.observation().activities, await readR2State());
+      if (entry) await io.settleActivity(entry);
+      return { ok: false, pending: true, reason: "rams-durable-work-held-or-reconciled", service: "rams" };
+    }
+    if (action === "pause" && !state.ramsPowerIntent && ramsIdlePauseEnabled()
+        && io.observation().activities?.length)
+      return { ok: false, pending: true, reason: "rams-durable-work-held", service: "rams" };
+    if (idle) {
+      if (!ramsIdlePauseEnabled() || state.ramsPowerIntent || await idleControlHold())
+        return { ok: false, pending: true, reason: "idle-admission-held", service: "rams" };
+      // The guarded controller performs provider identity/readiness and gate
+      // verification first. Refresh the exact existing conditional ledger and
+      // check wake last, immediately before its CAS.
+      let certifiedTransition = null;
+      io.beforeFence = async gate => {
+        const hold = await idleControlHold();
+        if (await io.readIntent()) return false;
+        const observation = io.observation();
+        const result = idleAdmission({ gate, observation, lifecycle: getServiceLifecycle("rams"),
+          wake: await io.readWake(), now: Date.now(), scheduleHold: hold, allowBaseline: true });
+        if (!result.allowed) return false;
+        if (observation.activities === null) {
+          // First adoption never pauses: establish a durable baseline and wait
+          // another full cooldown. Existing historical work is not invented.
+          await io.baselineActivities();
+          return false;
+        }
+        certifiedTransition = { transitionId: gate.transitionId, bootId: gate.currentBootId, recordedAt: gate.recordedAt };
+        return true;
+      };
+      io.beforeAcquire = async () => {
+        try {
+          const current = await io.gate();
+          if (current.state !== "idle" || current.dependenciesReady !== true || current.idleTransitionCAS !== 1
+             || current.currentBootId !== certifiedTransition?.bootId
+             || current.transitionId !== certifiedTransition.transitionId
+             || current.recordedAt !== certifiedTransition.recordedAt) return false;
+          return idleWakeAndScheduleClear(io);
+        } catch { return false; }
+      };
+      io.beforeSend = () => idleWakeAndScheduleClear(io);
+    }
     const result = await advanceRamsPower(action, state.ramsPowerIntent, io);
     if (result.ok) {
       if (action === "observe-resume" && result.state === "standby") return { ...result, service: "rams" };
       setServiceLifecycle("rams", result.state, { reason: "guarded-power-confirmed", lastAction: action });
       await saveState();
+    } else if (idle && !state.ramsPowerIntent && ["idle-fence-cancelled-before-acquisition", "idle-fence-cancelled-before-provider", "idle-transition-changed"].includes(result.reason)) {
+      // A cancelled new fence must not strand a healthy service in the
+      // display's "starting" state. Only actual fresh readiness may restore it.
+      if (await io.ready() && (await io.gate()).state === "idle") {
+        setServiceLifecycle("rams", "online", { reason: result.reason });
+        await saveState();
+      }
     } else if (state.ramsPowerIntent) {
       setServiceLifecycle("rams", "starting", { reason: result.reason });
       await saveState();
@@ -1454,6 +1570,9 @@ export function resultSummary(result) {
     asyncStatus: result.asyncJob?.status || result.asyncFailure?.status || null,
     asyncId: result.asyncJob?.asyncId || result.asyncFailure?.asyncId || null,
     asyncPolicyFailures: result.asyncFailure?.responsePolicy?.failures || [],
+    ...(result.ramsIdleActivityTerminal === true ? {
+      ramsIdleActivityTerminal: true, ramsIdleActivityStartedAt: result.ramsIdleActivityStartedAt,
+    } : {}),
     ...(result.job === MAILBOX_CLEANUP_JOB ? { mailboxCleanupOutcome: result.mailboxCleanupOutcome || null } : {}),
     ...(result.job === "comms-hub-weekly-intelligence-reflection" ? {
       reflectionOutcome: result.responsePolicy?.observations?.find((entry) => entry.type === "weeklyIntelligenceReflection") || null,
@@ -2136,6 +2255,8 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
 
   console.log(JSON.stringify({ ...logBase, event: "job-started", payload: payload || null }));
 
+  let activity = null;
+  let activityTerminal = false;
   try {
     // Record intent before an expensive audit admission. A crash at the
     // request boundary may miss this slot but cannot replay it; later slots
@@ -2144,6 +2265,15 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
       const gate = await ramsPauseReadiness();
       if (!gate.safe) return { job: job.id, group: job.group, ok: null, skipped: true, pending: true,
         reason: gate.reason, runKey, trigger, startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), durationMs: 0 };
+    }
+    try {
+      activity = await reserveRamsActivity(job, runKey);
+    } catch {
+      // No uncertain dispatch when a new idle pause could concurrently fence
+      // this service. Leave the original schedule eligible without replay.
+      return { job: job.id, group: job.group, ok: null, skipped: true, pending: true,
+        reason: "rams-activity-reservation-unverified", runKey, trigger,
+        startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), durationMs: 0 };
     }
     if (job.websiteDiscoveryRecurring || ((job.monthlyAuditKind || job.oneOffAuditKind) && job.asyncStatus)) {
       state.lastRunKeys[job.id] = runKey;
@@ -2298,8 +2428,17 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
       });
     }
 
+    // A RAMS rebuild POST returns 202, not a terminal receipt. Preserve its
+    // reservation rather than treating HTTP acceptance as completed work.
+    const activitySettled = Boolean(activity && jobOk && (job.method === "GET" ||
+      (job.asyncStatus && asyncJob && (job.asyncStatus.successStatuses || ["completed"]).includes(asyncJob.status))));
+    if (activitySettled) {
+      result.ramsIdleActivityTerminal = true;
+      result.ramsIdleActivityStartedAt = activity.startedAt;
+    }
     rememberResult(result);
     await saveState();
+    activityTerminal = activitySettled;
     if (!jobOk) await emitJobFailureAlert(job, result);
     console.log(JSON.stringify(result));
 
@@ -2364,6 +2503,10 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
     console.log(JSON.stringify(result));
     return result;
   } finally {
+    if (activityTerminal && activity) {
+      try { await settleRamsActivity(activity); }
+      catch { console.warn(JSON.stringify({ service: SERVICE_NAME, event: "rams-activity-settlement-unverified", job: job.id })); }
+    }
     runningJobs.delete(job.id);
     if (job.executionLane && activeExecutionLanes.get(job.executionLane) === job.id) {
       activeExecutionLanes.delete(job.executionLane);
@@ -2500,6 +2643,7 @@ export async function runDueJobs({ at = new Date(), trigger = "scheduled-tick" }
   const results = [];
 
   if (!due.length) {
+    await maybePauseIdleRams();
     await saveState();
     return {
       ok: true,
