@@ -251,3 +251,27 @@ test("actual IO path claims both exact paused epochs and transport-first provide
   objects.set(vaultWakeKeys.active,{etag:'"changed"',value:request({requestId:"e".repeat(32)})});
   await assert.rejects(io.assertCurrent(req),/vault-mailbox-unverified|vault-request-changed/);
 });
+
+test("Vault pair shares authoritative deployment proof and still requires exact private readiness",async()=>{
+ const actual=role=>{
+  const value=provider(role);
+  delete value.instances.instances[0].deployment_id;
+  Object.assign(value.instances.instances[0],{xyz_deployment_id:deployments[role],regional_deployment_id:uuid(9)});
+  return value;
+ };
+ const states=Object.fromEntries(roles.map(role=>[role,[actual(role)]]));
+ const good=fake({states});
+ const ready=await advanceVaultWake(request(),good.io);
+ assert.equal(ready.state,"ready");assert.equal(ready.providerPauseSafe,false);
+ assert.equal(ready.transport.deploymentId,deployments[roles[0]]);
+ assert.equal(ready.crypto.deploymentId,deployments[roles[1]]);
+ assert.ok(good.trace.includes("transport-proof"));assert.ok(good.trace.every(x=>!x.startsWith("resume")));
+ const noProof=fake({states,proof:false});
+ assert.equal((await advanceVaultWake(request(),noProof.io)).reason,"vault-private-pair-proof-unverified");
+ assert.ok(noProof.trace.every(x=>!x.startsWith("open")));
+ const conflicting=actual(roles[0]);
+ conflicting.instances.instances[0].deployment_id=uuid(9);
+ const held=fake({states:{[roles[0]]:[conflicting]}});
+ assert.equal((await advanceVaultWake(request(),held.io)).reason,"vault-provider-unverified");
+ assert.ok(held.trace.every(x=>!x.startsWith("resume")&&!x.startsWith("open")&&!x.includes("vault-crypto")));
+});
