@@ -966,7 +966,7 @@ async function processGuardedHiveWake({scheduled=false,operator=false}={}) {
     const valid=validHiveWakeRequest(mailbox?.value);
     if(!valid&&!scheduled&&!operator&&!hivePowerSelected())return null;
     if(hivePowerSelected()&&!valid&&!scheduled&&!operator&&Date.now()-hivePowerLastPollAt<20_000)return null;
-    if(hivePowerSelected())hivePowerLastPollAt=Date.now();
+    if(hivePowerSelected()){hivePowerLastPollAt=Date.now();hiveReadyObservedAt=0;}
     const now=Date.now();
     const request=valid?mailbox.value:{version:1,service:"hive",requestId:randomUUID().replaceAll("-",""),
       requestedAt:new Date(now).toISOString(),expiresAt:new Date(now+120000).toISOString()};
@@ -2259,7 +2259,7 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
     const control=await loadOperatorControl();
     if(!control.maintenanceMode && (force || Date.now()-hiveReadyObservedAt>20_000))
       await processGuardedHiveWake({scheduled:!force,operator:force});
-    if(control.maintenanceMode||!hiveReadyObservedAt||Date.now()-hiveReadyObservedAt>20_000||
+    if(control.maintenanceMode||(hivePowerSelected()&&hiveWakeActive)||!hiveReadyObservedAt||Date.now()-hiveReadyObservedAt>20_000||
        getServiceLifecycle("hive")?.state!=="online"){
       return {job:job.id,group:job.group,ok:false,pending:true,skipped:true,
         reason:"guarded-hive-readiness-unverified",runKey,trigger,startedAt:startedAt.toISOString(),
