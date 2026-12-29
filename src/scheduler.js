@@ -5,7 +5,7 @@ import { dirname } from "node:path";
 import { setTimeout as abortableSleep } from "node:timers/promises";
 import { jobs, LOCAL_TIME_ZONE, SERVICE_NAME, USER_AGENT, koyebServiceUrl, WEBSITE_170_ONE_OFF_ID, WEBSITE_170_ONE_OFF_DATE } from "./jobs.js";
 import { aimsUrl, ramsUrl, hiveUrl, hiveHealthUrl, isAimsPrivateMeshOrigin } from "./service-origins.js";
-import {fetchThroughSage,isSingleDispatch,sageStateEnabled,sageStateConfigured,createSageStateClient} from "./sage-egress.js";
+import {fetchThroughSage,isSingleDispatch,sageStateEnabled,sageStateConfigured,createSageStateClient,hivePowerControlRequest} from "./sage-egress.js";
 import { publishingRecoverySignal } from "./publishing-recovery-signal.js";
 import { sendOperationalEvent } from "./alerts.js";
 import { evaluateResponsePolicy } from "./response-policy.js";
@@ -13,6 +13,7 @@ import { advanceRamsPower } from "./rams-power-control.js";
 import { createPowerLedger, soleHealthyInstance, freshWakeRequest, wakeRequestTime } from "./rams-power-ledger.js";
 import { reconcileStaleIdleBoot, idleAdmission, idleScheduleHold, jobUsesRams, completedActivityEntry, IDLE_CHECK_INTERVAL_MS, IDLE_COOLDOWN_MS } from "./rams-idle-control.js";
 import { advanceHiveWake, validHiveWakeRequest } from "./hive-wake-control.js";
+import { advanceHivePower, hiveScheduleHold, unresolvedHiveWake } from "./hive-power-control.js";
 import { advanceVaultWake, validVaultWakeReceipt } from "./vault-wake-control.js";
 import { createVaultWakeIO, vaultWakeEnabled } from "./vault-wake-io.js";
 
@@ -838,6 +839,9 @@ const HIVE_WAKE_KEYS = {
 };
 let hiveWakeActive = false;
 let hiveReadyObservedAt = 0;
+let hiveIdleObservationState = null;
+let hivePowerLastPollAt = 0;
+function hivePowerSelected(){return process.env.HIVE_POWER_CUSTODY_ENABLED==="true";}
 
 async function hiveWakeIO() {
   if (!sageStateEnabled() || !sageStateConfigured() || CONFIG.stateBackend !== "r2" ||
@@ -899,6 +903,60 @@ async function hiveWakeIO() {
   };
 }
 
+// Guarded HIVE cold custody is deliberately distinct from the legacy mailbox
+// provider mutation. The existing provider GETs expose IDs/status only. They
+// do not return authenticated deployment definition/image proof; do not infer
+// it from a matching UUID or invent additional provider API permissions.
+async function hivePowerIO(io,{scheduled=false,operator=false,mailbox}={}){
+  if(!hivePowerSelected()||!hiveWakeEnabled()||process.env.HIVE_PRIVATE_MESH!=="true")
+    throw Error("hive-power-configuration-unverified");
+  const bearer=envSecret("HIVE_ADMIN_BEARER_TOKEN");
+  if(!bearer)throw Error("hive-power-boot-auth-unverified");
+  const hold=async()=>{
+    // Do not turn a missing or malformed operator document into an idle grant.
+    const document=await readR2Json(CONFIG.operatorControlObjectKey);
+    if(!document||document.schedulerEnabled!==true||document.maintenanceMode!==false||
+      !Array.isArray(document.commands)||document.commands.length||!booleanEnv("SCHEDULER_ENABLED",true))
+      return "hive-idle-operator-unverified";
+    const before=await io.readRequest(), receipt=before?await io.readReceipt():null;
+    if(unresolvedHiveWake(before,receipt,Date.now()))return "hive-idle-wake-pending";
+    return hiveScheduleHold({catalogue:jobs,activeJobIds:[...new Set([...runningJobs,
+      ...activeExecutionLanes.values(),...pendingExecutionLanes.values()])],state,at:new Date(),isDue:jobScheduleDue});
+  };
+  return {
+    ...io, now:()=>Date.now(),hold,
+    expectedRelease:{deploymentId:cleanEnv("HIVE_POWER_APPROVED_DEPLOYMENT_ID"),
+      releaseHash:cleanEnv("HIVE_POWER_APPROVED_RELEASE_HASH")},
+    // No scoped endpoint can supply the definition/image evidence today.
+    // Future approved read-only deployment proof must be wired independently;
+    // until then adoption, pause, resume and reopen remain unavailable.
+    releaseProof:async()=>null,
+    status:()=>hivePowerControlRequest("status"),
+    action:(action,body)=>hivePowerControlRequest(action,body),
+    async boot(){
+      const reply=await fetchWithTimeout(hiveUrl("/v1/runtime/boot-custody"),{
+        method:"GET",headers:{authorization:"Bearer "+bearer,"user-agent":USER_AGENT},redirect:"error",
+      },CONFIG.serviceHealthProbeTimeoutMs);
+      if(reply.status!==200)throw Error("hive-power-boot-unverified");
+      const text=await reply.text();
+      if(Buffer.byteLength(text)>4096)throw Error("hive-power-boot-response-limit");
+      return JSON.parse(text);
+    },
+    async ready(){return (await pingServiceHealth("hive")).ok===true;},
+    async wakeStillRequested(){
+      const control=await loadOperatorControl();
+      if(control.maintenanceMode)return false;
+      if(mailbox&&validHiveWakeRequest(mailbox.value)){
+        const latest=await io.readRequest();
+        if(latest?.etag===mailbox.etag&&validHiveWakeRequest(latest.value))return true;
+      }
+      if(operator)return true; // explicitly authorized, live command in this invocation
+      return scheduled&&control.schedulerEnabled&&jobs.some(job=>
+        job.requiredServices?.includes("hive")&&jobScheduleDue(job,new Date(),state));
+    },
+  };
+}
+
 async function processGuardedHiveWake({scheduled=false,operator=false}={}) {
   if(hiveWakeActive)return {state:"unknown",reason:"wake-in-progress"};
   hiveWakeActive=true;
@@ -906,15 +964,23 @@ async function processGuardedHiveWake({scheduled=false,operator=false}={}) {
     const io=await hiveWakeIO();
     const mailbox=await io.readRequest();
     const valid=validHiveWakeRequest(mailbox?.value);
-    if(!valid&&!scheduled&&!operator)return null;
+    if(!valid&&!scheduled&&!operator&&!hivePowerSelected())return null;
+    if(hivePowerSelected()&&!valid&&!scheduled&&!operator&&Date.now()-hivePowerLastPollAt<20_000)return null;
+    if(hivePowerSelected())hivePowerLastPollAt=Date.now();
     const now=Date.now();
     const request=valid?mailbox.value:{version:1,service:"hive",requestId:randomUUID().replaceAll("-",""),
       requestedAt:new Date(now).toISOString(),expiresAt:new Date(now+120000).toISOString()};
     const previous=valid?await io.readReceipt():null;
     // An already handled mailbox is not a reason to keep waking a service.
-    if(!scheduled&&!operator&&previous?.value?.requestId===request.requestId&&previous.value.state==="healthy")return null;
-    const result=await advanceHiveWake(request,io);
-    if(valid){
+    if(!hivePowerSelected()&&!scheduled&&!operator&&previous?.value?.requestId===request.requestId&&previous.value.state==="healthy")return null;
+    let result;
+    if(hivePowerSelected()){
+      const power=await hivePowerIO(io,{scheduled,operator,mailbox:valid?mailbox:null});
+      result=await advanceHivePower(power,{wake:valid||scheduled||operator,
+        adopt:process.env.HIVE_POWER_ADOPTION_VERIFIED==="true",pause:true,observation:hiveIdleObservationState});
+      hiveIdleObservationState=result.observation??null;
+    }else result=await advanceHiveWake(request,io);
+    if(valid&&(!hivePowerSelected()||previous?.value?.requestId!==request.requestId||previous?.value?.state!=="healthy")){
       const latest=await io.readRequest();
       if(latest?.etag===mailbox.etag&&validHiveWakeRequest(latest.value)){
         await io.writeReceipt({version:1,service:"hive",requestId:request.requestId,
@@ -925,12 +991,12 @@ async function processGuardedHiveWake({scheduled=false,operator=false}={}) {
     if(result.state==="healthy"){
       // Provider health is not application readiness, and only SAGE-routed
       // HIVE readiness may label the guarded lifecycle online.
-      const probe=await pingServiceHealth("hive");
+      const probe=hivePowerSelected()?{ok:true}:await pingServiceHealth("hive");
       hiveReadyObservedAt=probe.ok?Date.now():0;
       setServiceLifecycle("hive",probe.ok?"online":"starting",{reason:probe.ok?"guarded-hive-ready":"guarded-hive-readiness-unverified"});
     }else{
       hiveReadyObservedAt=0;
-      setServiceLifecycle("hive","starting",{reason:result.reason||"guarded-hive-awaiting-provider"});
+      setServiceLifecycle("hive",result.state==="paused"&&hivePowerSelected()?"standby":"starting",{reason:result.reason||"guarded-hive-awaiting-provider"});
     }
     await saveState();
     return result;
@@ -1410,6 +1476,7 @@ export async function requestServiceResume(serviceKey, { reason = "on-demand-req
   }
   await loadState();
   if (key === "rams" && ramsPowerEnabled()) return guardedRamsPower("resume");
+  if (key === "hive" && hivePowerSelected() && !hiveWakeEnabled()) return {ok:false,pending:true,service:key,reason:"hive-power-configuration-unverified"};
   if (key === "hive" && hiveWakeEnabled()) {
     if (state.operator.maintenanceMode) return {ok:false,pending:true,service:key,reason:"maintenance-mode"};
     const result=await processGuardedHiveWake({operator:true});
@@ -1471,7 +1538,7 @@ export async function requestServicePause(serviceKey, { reason = "on-demand-requ
   }
   await loadState();
   if (key === "rams" && ramsPowerEnabled()) return guardedRamsPower("pause");
-  if (key === "hive" && hiveWakeEnabled()) return {ok:false,pending:true,service:key,reason:"hive-session-drain-unverified"};
+  if (key === "hive" && (hiveWakeEnabled() || hivePowerSelected())) return {ok:false,pending:true,service:key,reason:"hive-session-drain-unverified"};
   const current = getServiceLifecycle(key);
   if (current.state === "busy") {
     return { ok: false, error: "service-busy", ...current };
@@ -2188,7 +2255,7 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
     };
   }
 
-  if (hiveWakeEnabled() && job.requiredServices?.includes("hive")) {
+  if ((hiveWakeEnabled() || hivePowerSelected()) && job.requiredServices?.includes("hive")) {
     const control=await loadOperatorControl();
     if(!control.maintenanceMode && (force || Date.now()-hiveReadyObservedAt>20_000))
       await processGuardedHiveWake({scheduled:!force,operator:force});
@@ -2662,7 +2729,10 @@ export async function runDueJobs({ at = new Date(), trigger = "scheduled-tick" }
   if (hiveWakeEnabled() && !state.operator.maintenanceMode) {
     const scheduled=state.operator.schedulerEnabled && jobs.some(job =>
       job.requiredServices?.includes("hive") && jobScheduleDue(job,at,state));
-    await processGuardedHiveWake({scheduled});
+    // Idle observation is independent of the production scheduler. A slow
+    // HIVE-only custody lookup must not hold other services' work windows.
+    if(hivePowerSelected()&&!scheduled)void processGuardedHiveWake({scheduled});
+    else await processGuardedHiveWake({scheduled});
   }
 
   if (vaultWakeEnabled() && !state.operator.maintenanceMode) void processGuardedVaultWake();

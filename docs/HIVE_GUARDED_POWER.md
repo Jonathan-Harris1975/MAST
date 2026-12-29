@@ -1,0 +1,100 @@
+# Integrated private HIVE power custody (source stage, off)
+
+This controller is **not live-enabled**. It does not authorize public route
+removal, automated pause, or a real cold acceptance test. HIVE remains an
+operator workstation; AIMS, MAST and SAGE remain continuously available and
+no production dispatch is routed through HIVE. Existing schedules, RAMS and
+Vault control remain unchanged.
+
+## Contract and prerequisites
+
+Select only after coordinated exact HIVE, HIVE-UI and SAGE deployment, actual
+prior-cookie/work inventory reconciliation, independently verified paid-authority
+inactivity, operational alert custody, and read-only provider configuration proof:
+
+- `HIVE_POWER_CUSTODY_ENABLED=true` and existing `HIVE_GUARDED_WAKE_ENABLED=true`,
+  native HIVE private mesh, SAGE runtime/state and the exact existing MAST owner.
+  All new flags default off. Do not switch if any prerequisite is absent.
+- `HIVE_POWER_ADOPTION_VERIFIED=true` is an explicit governed initialization
+  authorization, not proof that missing data means idle. Adoption only occurs
+  from SAGE's existing observing gate, with zero admitted work/sessions and no
+  pending owner command, valid or unresolved wake or due/upcoming HIVE schedule.
+- `HIVE_POWER_APPROVED_DEPLOYMENT_ID` and `HIVE_POWER_APPROVED_RELEASE_HASH`
+  are explicit expected immutable release pins. **They are not themselves
+  provider evidence**. The current Koyeb service/instance reads expose service,
+  deployment and instance identities/status, not the immutable deployment
+  definition, source revision or image proof. The [Koyeb Service
+  reference](https://www.koyeb.com/docs/reference/services) documents immutable
+  deployments and that resume uses the latest deployment configuration; the
+  [generated provider API types](https://github.com/koyeb/koyeb-api-client-go/tree/main/api/v1/koyeb)
+  place definition/metadata on the Deployment object. MAST's current
+  SAGE allowlist does not authorize deployment-detail reads. The production
+  adapter deliberately returns no release proof and holds all integrated power
+  actions. A separately authorized **single exact HIVE deployment read and
+  authenticated immutable release proof** must be independently implemented
+  and tested before this mode may be selected. No provider permission widened
+  by this change.
+
+No new Koyeb service, Cloudflare Worker, D1 binding, database, public route or
+secret is introduced. MAST calls fixed
+`https://sage.jonathan-harris.online/v1/egress/mast/runtime/hive-power/{status|adopt|freeze|cancel|pause|paused|resume|reopen}`
+with the existing runtime identity. Only the exact guarded pause/resume sends
+the existing upstream provider credential to SAGE. All other provider control
+is denied for HIVE when selected. MAST reads the exact authenticated HIVE
+`/v1/runtime/boot-custody` over the native private route and fresh readiness;
+no public fallback, broad API or per-session provider credential.
+
+## Idle, one-shot delivery and cold restart
+
+SAGE owns the durable transactional gate and one-use delivery claims. MAST
+requires the exact gate revision to stay unchanged and both inventories zero
+for at least 120 seconds; any custody change, restart, nonempty inventory,
+unknown result or wake resets the observation. The short consecutive interval
+allows the existing 300-second periodic operations reconciliation to complete;
+it is not the data safety boundary. The atomic freeze is the boundary.
+All active/pending HIVE scheduler lanes, unresolved work, due or upcoming
+five-minute HIVE schedules and operator commands independently protect work.
+A read error or missing operator control is not permission to freeze. Idle
+observation does not block other production schedules.
+
+After successful freeze, reread exclusive owner, exact boot and release,
+provider active/latest deployment IDs and gate revision, all schedule/wake
+holds; only then submit the single guarded pause. A changed deployment keeps
+the fence held. Cancel is allowed only from an exact frozen, proven-unsent
+gate with unchanged warm boot/release; no cancellation after a claimed pause.
+SAGE verifies actual PAUSED epoch against durable claim time before recording
+it. Never equate native Sleeping with PAUSED. A valid wake racing the freeze
+remains pending until admission reopens; if detected before send, cancellation
+uses the exact original token. No replay on timeout, failed/ambiguous response
+or worker restart.
+
+Resume is admitted only from recorded PAUSED with fresh exact request (owner
+or scheduled), same provider PAUSED epoch, no active instance and verified
+release. The one-use claim is retained even on uncertain provider response.
+Reopen needs a different instance and boot ID, sole healthy active/latest
+approved deployment, exact same verified immutable definition/image hash,
+authenticated private readiness and an independent repeat identity readback.
+If Koyeb creates a different deployment ID on resume, keep held until a
+separately proved equivalent immutable configuration can be adjudicated;
+never infer equivalence. The healthy wake receipt is emitted only after
+successful gate reopen (or ordinary verified admitting state).
+
+## Acceptance and rollback
+
+Local fixtures exercise active work/session races, complete adoption, exact
+cooldown, due/unknown work, drift, known-unsent cancel, one-use pause and resume,
+unknown outcomes/restarts, exact provider paused epoch, and authenticated
+new boot/instance before reopen. They prove contracts, not actual cold wake.
+Required production acceptance: verify all exact deployed revisions and
+read-only release proof, prior inventory and always-online alert custody;
+observe actual warm owner login/logout and empty gate; controlled ordinary
+idle pause of HIVE alone, provider PAUSED and compute evidence; one genuine
+cold wake, authenticated private UI and new boot/reopened gate; ordinary
+scheduled governance work; equivalent private-origin security coverage. Only
+then remove direct public routes and validate old origin denial plus fresh
+private authentication. A generic application error is not route removal.
+
+Rollback before any provider claim uses only the known-unsent cancellation
+with exact frozen revision/token. After a claim never erase it, disable the
+gate or fall back to the legacy public/provider path; reconcile exact actual
+provider/boot and release first. New flags remain false in committed config.

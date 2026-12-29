@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {GetObjectCommand,PutObjectCommand,DeleteObjectCommand} from "@aws-sdk/client-s3";
-import {fetchThroughSage,createSageStateClient,sageStateConfigured,sageRuntimeConfigured,isSageExternal,isSingleDispatch} from "../src/sage-egress.js";
+import {fetchThroughSage,createSageStateClient,sageStateConfigured,sageRuntimeConfigured,isSageExternal,isSingleDispatch,hivePowerControlRequest} from "../src/sage-egress.js";
 const env={MAST_SAGE_RUNTIME_ENABLED:"true",MAST_SAGE_STATE_ENABLED:"true",MAST_SAGE_EDGE_URL:"https://sage.jonathan-harris.online",MAST_SAGE_RUNTIME_TOKEN:"a".repeat(43),
  AIMS_PRIVATE_MESH:"true",AIMS_BASE_URL:"http://aims.zeroth-kara.internal:3000",RAMS_PRIVATE_MESH:"true",RAMS_BASE_URL:"http://rams.static-helaina.internal:8000",R2_BUCKET_META_SYSTEM:"metasystem",KOYEB_SERVICE_ID_RAMS:"11111111-1111-1111-1111-111111111111"};
 test("selected gateway forwards exact target path, credentials only to SAGE and deterministic identity",async()=>{
@@ -93,4 +93,45 @@ test("selected HIVE native mesh confines origin, paths, credentials and single-d
  let calls=0;
  await assert.rejects(fetchThroughSage(origin+"/v1/ops/events",{method:"POST",body:"{}"},selected,async()=>{calls++;throw Error("uncertain outcome");}),/uncertain outcome/);
  assert.equal(calls,1);
+});
+
+test("HIVE guarded power uses only fixed SAGE control and authenticated private boot routes",async()=>{
+ const origin="http://hive.liable-loreen.internal:8000";
+ const selected={...env,HIVE_PRIVATE_MESH:"true",HIVE_BASE_URL:origin,HIVE_HEALTH_URL:origin+"/livez",
+   OPS_ALERT_WEBHOOK_URL:origin+"/v1/ops/events",HIVE_POWER_CUSTODY_ENABLED:"true",HIVE_GUARDED_WAKE_ENABLED:"true",
+   KOYEB_SERVICE_ID_HIVE:"22222222-2222-2222-2222-222222222222",KOYEB_TOKEN:"fixture-provider-credential"};
+ const calls=[];
+ const fixture=async(url,options)=>{calls.push({url,options});return Response.json({ok:true});};
+ const payload={revision:1,bootId:"a".repeat(32),deploymentId:"33333333-3333-3333-3333-333333333333",
+   instanceId:"44444444-4444-4444-4444-444444444444",releaseHash:"b".repeat(64),drainToken:"c".repeat(32)};
+ await hivePowerControlRequest("status",null,selected,fixture);
+ await hivePowerControlRequest("freeze",payload,selected,fixture);
+ await hivePowerControlRequest("pause",payload,selected,fixture);
+ await hivePowerControlRequest("resume",{...payload,pausedAt:"2026-12-29T12:00:00.000Z"},selected,fixture);
+ assert.deepEqual(calls.map(c=>c.url),["status","freeze","pause","resume"].map(a=>selected.MAST_SAGE_EDGE_URL+"/v1/egress/mast/runtime/hive-power/"+a));
+ assert.equal(calls[0].options.method,"GET");
+ assert.equal(calls[0].options.body,undefined);
+ for(const c of calls)assert.equal(c.options.headers.get("authorization"),"Bearer "+selected.MAST_SAGE_RUNTIME_TOKEN);
+ assert.equal(calls[1].options.headers.get("x-sage-upstream-authorization"),null);
+ for(const c of calls.slice(2))assert.equal(c.options.headers.get("x-sage-upstream-authorization"),"Bearer "+selected.KOYEB_TOKEN);
+ assert.deepEqual(JSON.parse(calls[2].options.body),payload);
+ await fetchThroughSage(origin+"/v1/runtime/boot-custody",{headers:{authorization:"Bearer fixture-boot"}},selected,fixture);
+ assert.equal(calls.at(-1).url,origin+"/v1/runtime/boot-custody");
+ for(const broken of [{HIVE_POWER_CUSTODY_ENABLED:"false"},{HIVE_GUARDED_WAKE_ENABLED:"false"},
+  {HIVE_PRIVATE_MESH:"false"},{MAST_SAGE_RUNTIME_ENABLED:"false"},{MAST_SAGE_STATE_ENABLED:"false"}]){
+   await assert.rejects(hivePowerControlRequest("status",null,{...selected,...broken},fixture),/hive-power-sage-required/);
+ }
+ await assert.rejects(hivePowerControlRequest("../koyeb",{},selected,fixture),/denied/);
+ await assert.rejects(hivePowerControlRequest("status",{},selected,fixture),/denied/);
+ await assert.rejects(fetchThroughSage(origin+"/v1/runtime/boot-custody?x=1",{},selected,fixture),/denied/);
+ await assert.rejects(fetchThroughSage(origin+"/v1/runtime/boot-custody",{method:"POST",body:"{}"},selected,fixture),/denied/);
+ await assert.rejects(fetchThroughSage(origin+"/v1/runtime/boot-custody",{}, {...selected,HIVE_POWER_CUSTODY_ENABLED:"false"},fixture),/denied/);
+ for(const action of ["pause","resume"]){
+   const old="https://app.koyeb.com/v1/services/"+selected.KOYEB_SERVICE_ID_HIVE+"/"+action;
+   await assert.rejects(fetchThroughSage(old,{method:"POST"},selected,fixture),/legacy-mutation-denied/);
+   await assert.rejects(fetchThroughSage(old,{method:"POST"},{...selected,MAST_SAGE_RUNTIME_ENABLED:"false"},fixture),/legacy-mutation-denied/);
+ }
+ let lost=0;
+ await assert.rejects(hivePowerControlRequest("pause",payload,selected,async()=>{lost++;throw Error("unknown");}),/unknown/);
+ assert.equal(lost,1);assert.equal(calls.length,5);
 });
