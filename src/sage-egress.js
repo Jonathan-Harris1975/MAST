@@ -58,14 +58,20 @@ const hiveReads=new Set(["/livez","/readyz","/v1/system/production-manager?force
   "/v1/connectors","/v1/optimisation/stats"]);
 const hiveWrites=new Set(["/v1/system/lifecycle-reports/weekly","/v1/monthly-review/generate",
   "/v1/repositories/refresh-all","/v1/repositories/refresh-all?missing_only=true&recover_overdue=true","/v1/ops/events"]);
-function assertNativeHive(target,method){
+function assertNativeHive(target,method,env){
   const path=target.pathname+target.search;
   const asyncRead=/^\/v1\/(?:monthly-review\/jobs|repositories\/refresh-jobs)\/[A-Za-z0-9_-]{1,128}$/.test(path);
-  if(!(method==="GET"&&(hiveReads.has(path)||asyncRead)||method==="POST"&&hiveWrites.has(path)))
+  const boot=path==="/v1/runtime/boot-custody"&&env.HIVE_POWER_CUSTODY_ENABLED==="true"&&env.HIVE_GUARDED_WAKE_ENABLED==="true";
+  if(!(method==="GET"&&(hiveReads.has(path)||asyncRead||boot)||method==="POST"&&hiveWrites.has(path)))
     throw Error("private-hive-path-denied");
 }
 export async function fetchThroughSage(url,options={},env=process.env,fetchImpl=fetch){
   const requested=new URL(url);
+  if(env.HIVE_POWER_CUSTODY_ENABLED==="true"&&requested.origin==="https://app.koyeb.com"&&
+    UUID.test(env.KOYEB_SERVICE_ID_HIVE||"")&&[
+      "/v1/services/"+env.KOYEB_SERVICE_ID_HIVE+"/pause",
+      "/v1/services/"+env.KOYEB_SERVICE_ID_HIVE+"/resume",
+    ].includes(requested.pathname))throw Error("hive-power-legacy-mutation-denied");
   if(env.HIVE_PRIVATE_MESH==="true"){
     const host=hiveBaseUrl(env);
     if(requested.origin===DEFAULT_HIVE_BASE_URL)throw Error("private-hive-public-fallback-denied");
@@ -73,11 +79,17 @@ export async function fetchThroughSage(url,options={},env=process.env,fetchImpl=
       if(!sageRuntimeEnabled(env)||!sageStateEnabled(env))throw Error("private-hive-sage-state-required");
       if(requested.username||requested.password||requested.hash)throw Error("private-hive-target-denied");
       const method=String(options.method||"GET").toUpperCase();
-      assertNativeHive(requested,method);
+      assertNativeHive(requested,method,env);
       if(method==="GET"&&options.body!=null||method==="POST"&&options.body!=null&&typeof options.body!=="string")throw Error("private-hive-body-denied");
     }
   }else if(requested.origin===PRIVATE_HIVE_ORIGIN)throw Error("private-hive-not-selected");
   if(!sageRuntimeEnabled(env)){
+    // A selected Vault controller must not bypass the SAGE provider policy.
+    const vaultIds=[env.MAST_KOYEB_VAULT_TRANSPORT_ID,env.MAST_KOYEB_VAULT_CRYPTO_ID].filter(id=>UUID.test(id||""));
+    if(requested.origin==="https://app.koyeb.com"&&vaultIds.some(id=>requested.pathname==="/v1/services/"+id||
+      requested.pathname.startsWith("/v1/services/"+id+"/")||
+      requested.pathname==="/v1/instances"&&requested.searchParams.get("service_id")===id))
+      throw Error("vault-wake-sage-required");
     // A selected guarded HIVE migration cannot silently restore its old
     // Internet path if SAGE runtime/state configuration is removed.
     if(env.HIVE_GUARDED_WAKE_ENABLED==="true"&&requested.origin===DEFAULT_HIVE_BASE_URL)
@@ -96,6 +108,25 @@ export async function fetchThroughSage(url,options={},env=process.env,fetchImpl=
   const auth=src.get("authorization");
   if(auth)headers.set("x-sage-upstream-authorization",auth);
   for(const name of TRIGGER_HEADERS){const value=src.get(name);if(value)headers.set(name,value);}
+  const vaultIds=[env.MAST_KOYEB_VAULT_TRANSPORT_ID,env.MAST_KOYEB_VAULT_CRYPTO_ID].filter(id=>UUID.test(id||""));
+  if(target.origin==="https://app.koyeb.com"){
+    const targetId=vaultIds.find(id=>target.pathname==="/v1/services/"+id||target.pathname.startsWith("/v1/services/"+id+"/"));
+    const listId=target.pathname==="/v1/instances"&&vaultIds.includes(target.searchParams.get("service_id"));
+    if(targetId||listId){
+      if(env.MAST_VAULT_WAKE_ENABLED!=="true")throw Error("vault-wake-not-selected");
+      const isRead=method==="GET"&&targetId&&target.pathname==="/v1/services/"+targetId&&!target.search;
+      const expected=new URLSearchParams([["service_id",target.searchParams.get("service_id")||""],["limit","100"],["offset","0"],
+        ...["ALLOCATING","STARTING","HEALTHY","UNHEALTHY","STOPPING","SLEEPING"].map(status=>["statuses",status])]);
+      const isList=method==="GET"&&listId&&target.searchParams.toString()===expected.toString();
+      const isResume=method==="POST"&&targetId&&target.pathname==="/v1/services/"+targetId+"/resume"&&!target.search&&options.body==null;
+      if(!isRead&&!isList&&!isResume)throw Error("vault-provider-path-denied");
+      if(isResume){
+        const attempt=src.get("x-sage-vault-wake-request-id");
+        if(!/^[0-9a-f]{32}$/.test(attempt||""))throw Error("vault-wake-request-id-required");
+        headers.set("x-sage-vault-wake-request-id",attempt);
+      }
+    }
+  }
   if(method==="GET"&&options.body!=null)throw Error("sage-egress-body-denied");
   if(method==="POST"&&options.body!==undefined&&options.body!==null){
     if(typeof options.body!=="string")throw Error("sage-egress-body-denied");
@@ -104,6 +135,36 @@ export async function fetchThroughSage(url,options={},env=process.env,fetchImpl=
   // No original URL, cookies, arbitrary headers, or fallback is transmitted.
   return fetchImpl(cfg.edge+PREFIX+route,{method,headers,redirect:"error",signal:options.signal,
     ...(method==="POST"&&options.body!==undefined&&options.body!==null?{body:options.body}:{})});
+}
+// Exact additional guarded control surface on the existing authenticated
+// SAGE edge. No arbitrary URL, new token, provider callback or fallback.
+export async function hivePowerControlRequest(action,body=null,env=process.env,fetchImpl=fetch){
+  if(env.HIVE_POWER_CUSTODY_ENABLED!=="true"||env.HIVE_GUARDED_WAKE_ENABLED!=="true"||
+    env.HIVE_PRIVATE_MESH!=="true"||!sageRuntimeEnabled(env)||!sageStateConfigured(env))
+    throw Error("hive-power-sage-required");
+  const actions=new Set(["status","release","adopt","freeze","cancel","pause","paused","resume","reopen"]);
+  const readOnly=action==="status"||action==="release";
+  if(action==="release"&&env.HIVE_POWER_RELEASE_PROOF_ENABLED!=="true")
+    throw Error("hive-power-release-proof-not-selected");
+  if(!actions.has(action)||readOnly&&body!==null||
+    !readOnly&&(!body||typeof body!=="object"||Array.isArray(body)))
+    throw Error("hive-power-control-request-denied");
+  const cfg=config(env), method=readOnly?"GET":"POST";
+  const headers=new Headers({authorization:"Bearer "+cfg.token});
+  if(method==="POST")headers.set("content-type","application/json");
+  if(action==="pause"||action==="resume"||action==="release"){
+    const token=String(env.KOYEB_TOKEN||"");
+    if(!token.trim()||/^\{\{\s*secret\./i.test(token))throw Error("hive-power-provider-token-unverified");
+    headers.set("x-sage-upstream-authorization","Bearer "+token);
+  }
+  const payload=method==="POST"?JSON.stringify(body):null;
+  if(payload&&Buffer.byteLength(payload)>4096)throw Error("hive-power-control-body-limit");
+  const result=await fetchImpl(cfg.edge+PREFIX+"/hive-power/"+action,{method,headers,redirect:"error",
+    signal:AbortSignal.timeout(30000),...(payload===null?{}:{body:payload})});
+  if(result.status!==200)throw Error("hive-power-control-outcome-unverified");
+  const text=await result.text();
+  if(Buffer.byteLength(text)>4096)throw Error("hive-power-control-response-limit");
+  return JSON.parse(text);
 }
 function stateRoute(bucket,key,method,env){
   if(bucket!=="metasystem")throw Error("sage-state-bucket-denied");
@@ -117,6 +178,20 @@ function stateRoute(bucket,key,method,env){
     [ROOT+"/hive-wake-intent-v1.json"]:"/state/hive-wake-intent",
   };
   if(Object.hasOwn(fixed,key)&&!(method==="PUT"&&["/state/wake","/state/hive-wake"].includes(fixed[key])))return fixed[key];
+  if(env.MAST_VAULT_WAKE_ENABLED==="true"){
+    if(method==="GET"&&key===ROOT+"/vault-wake-active-v1.json")return "/state/vault-wake-active";
+    const prefix=ROOT+"/vault-wake-v1/";
+    if(key.startsWith(prefix)){
+      const suffix=key.slice(prefix.length);
+      const intent=/^intent-(vault-transport|vault-crypto)\.json$/.exec(suffix);
+      if(intent&&["GET","PUT"].includes(method))return "/state/vault-wake-intent/"+intent[1];
+      const attempt=/^([0-9a-f]{32})\/(request|receipt|receipt-vault-transport|receipt-vault-crypto)\.json$/.exec(suffix);
+      if(attempt&&(["GET","PUT"].includes(method))&&!(method==="PUT"&&attempt[2]==="request")){
+        const lane=attempt[2].startsWith("receipt-vault-")?"service-receipt/"+attempt[2].slice(8):attempt[2];
+        return "/state/vault-wake/"+attempt[1]+"/"+lane;
+      }
+    }
+  }
   const base=ROOT+"/power-actions/"+env.KOYEB_SERVICE_ID_RAMS+"/";
   if(method==="PUT"&&UUID.test(env.KOYEB_SERVICE_ID_RAMS||"")&&key.startsWith(base)){
     const m=/^(pause|resume)-([0-9a-f-]+)\.json$/.exec(key.slice(base.length));
@@ -144,7 +219,7 @@ export function createSageStateClient(env=process.env,fetchImpl=fetch){
     const method=name==="GetObjectCommand"?"GET":name==="PutObjectCommand"?"PUT":null;
     if(!method)throw Error("sage-state-operation-denied");
     const i=command.input;const route=stateRoute(i.Bucket,i.Key,method,env);
-    if(method==="PUT"&&["/state/hive-wake-receipt","/state/hive-wake-intent"].includes(route)&&
+    if(method==="PUT"&&(["/state/hive-wake-receipt","/state/hive-wake-intent"].includes(route)||route.startsWith("/state/vault-wake"))&&
       !((!!i.IfMatch)!==(i.IfNoneMatch==="*")))throw Error("sage-hive-wake-condition-required");
     const headers=new Headers({authorization:"Bearer "+cfg.token});
     if(i.IfMatch)headers.set("if-match",i.IfMatch);

@@ -5,13 +5,17 @@ import { dirname } from "node:path";
 import { setTimeout as abortableSleep } from "node:timers/promises";
 import { jobs, LOCAL_TIME_ZONE, SERVICE_NAME, USER_AGENT, koyebServiceUrl, WEBSITE_170_ONE_OFF_ID, WEBSITE_170_ONE_OFF_DATE } from "./jobs.js";
 import { aimsUrl, ramsUrl, hiveUrl, hiveHealthUrl, isAimsPrivateMeshOrigin } from "./service-origins.js";
-import {fetchThroughSage,isSingleDispatch,sageStateEnabled,sageStateConfigured,createSageStateClient} from "./sage-egress.js";
+import {fetchThroughSage,isSingleDispatch,sageStateEnabled,sageStateConfigured,createSageStateClient,hivePowerControlRequest} from "./sage-egress.js";
 import { publishingRecoverySignal } from "./publishing-recovery-signal.js";
 import { sendOperationalEvent } from "./alerts.js";
 import { evaluateResponsePolicy } from "./response-policy.js";
 import { advanceRamsPower } from "./rams-power-control.js";
-import { createPowerLedger, soleHealthyInstance, freshWakeRequest } from "./rams-power-ledger.js";
+import { createPowerLedger, soleHealthyInstance, freshWakeRequest, wakeRequestTime } from "./rams-power-ledger.js";
+import { reconcileStaleIdleBoot, idleAdmission, idleScheduleHold, jobUsesRams, completedActivityEntry, IDLE_CHECK_INTERVAL_MS, IDLE_COOLDOWN_MS } from "./rams-idle-control.js";
 import { advanceHiveWake, validHiveWakeRequest } from "./hive-wake-control.js";
+import { advanceHivePower, hiveScheduleHold, unresolvedHiveWake } from "./hive-power-control.js";
+import { advanceVaultWake, validVaultWakeReceipt } from "./vault-wake-control.js";
+import { createVaultWakeIO, vaultWakeEnabled } from "./vault-wake-io.js";
 
 const MAILBOX_CLEANUP_JOB = "onecom-mailbox-cleanup";
 const CLEANUP_ACCOUNTS = ["info", "admin", "newsletter"];
@@ -835,6 +839,9 @@ const HIVE_WAKE_KEYS = {
 };
 let hiveWakeActive = false;
 let hiveReadyObservedAt = 0;
+let hiveIdleObservationState = null;
+let hivePowerLastPollAt = 0;
+function hivePowerSelected(){return process.env.HIVE_POWER_CUSTODY_ENABLED==="true";}
 
 async function hiveWakeIO() {
   if (!sageStateEnabled() || !sageStateConfigured() || CONFIG.stateBackend !== "r2" ||
@@ -896,6 +903,62 @@ async function hiveWakeIO() {
   };
 }
 
+// Guarded HIVE cold custody is deliberately distinct from the legacy mailbox
+// provider mutation. The fixed SAGE release proof is the sole supplementary
+// read: independently verifies deployment definition/image, never transmits
+// raw provider data and cannot query an arbitrary deployment ID.
+async function hivePowerIO(io,{scheduled=false,operator=false,mailbox}={}){
+  if(!hivePowerSelected()||!hiveWakeEnabled()||process.env.HIVE_PRIVATE_MESH!=="true")
+    throw Error("hive-power-configuration-unverified");
+  const bearer=envSecret("HIVE_ADMIN_BEARER_TOKEN");
+  if(!bearer)throw Error("hive-power-boot-auth-unverified");
+  const hold=async()=>{
+    // Do not turn a missing or malformed operator document into an idle grant.
+    const document=await readR2Json(CONFIG.operatorControlObjectKey);
+    if(!document||document.schedulerEnabled!==true||document.maintenanceMode!==false||
+      !Array.isArray(document.commands)||document.commands.length||!booleanEnv("SCHEDULER_ENABLED",true))
+      return "hive-idle-operator-unverified";
+    const before=await io.readRequest(), receipt=before?await io.readReceipt():null;
+    if(unresolvedHiveWake(before,receipt,Date.now()))return "hive-idle-wake-pending";
+    return hiveScheduleHold({catalogue:jobs,activeJobIds:[...new Set([...runningJobs,
+      ...activeExecutionLanes.values(),...pendingExecutionLanes.values()])],state,at:new Date(),isDue:jobScheduleDue});
+  };
+  return {
+    ...io, now:()=>Date.now(),hold,
+    expectedRelease:{deploymentId:cleanEnv("HIVE_POWER_APPROVED_DEPLOYMENT_ID"),
+      releaseHash:cleanEnv("HIVE_POWER_APPROVED_RELEASE_HASH")},
+    // SAGE reads and hashes the exact currently verified deployment only.
+    // Disabled, malformed, denied or unavailable proof never grants power.
+    async releaseProof(){
+      if(process.env.HIVE_POWER_RELEASE_PROOF_ENABLED!=="true")return null;
+      try{return await hivePowerControlRequest("release");}catch{return null;}
+    },
+    status:()=>hivePowerControlRequest("status"),
+    action:(action,body)=>hivePowerControlRequest(action,body),
+    async boot(){
+      const reply=await fetchWithTimeout(hiveUrl("/v1/runtime/boot-custody"),{
+        method:"GET",headers:{authorization:"Bearer "+bearer,"user-agent":USER_AGENT},redirect:"error",
+      },CONFIG.serviceHealthProbeTimeoutMs);
+      if(reply.status!==200)throw Error("hive-power-boot-unverified");
+      const text=await reply.text();
+      if(Buffer.byteLength(text)>4096)throw Error("hive-power-boot-response-limit");
+      return JSON.parse(text);
+    },
+    async ready(){return (await pingServiceHealth("hive")).ok===true;},
+    async wakeStillRequested(){
+      const control=await loadOperatorControl();
+      if(control.maintenanceMode)return false;
+      if(mailbox&&validHiveWakeRequest(mailbox.value)){
+        const latest=await io.readRequest();
+        if(latest?.etag===mailbox.etag&&validHiveWakeRequest(latest.value))return true;
+      }
+      if(operator)return true; // explicitly authorized, live command in this invocation
+      return scheduled&&control.schedulerEnabled&&jobs.some(job=>
+        job.requiredServices?.includes("hive")&&jobScheduleDue(job,new Date(),state));
+    },
+  };
+}
+
 async function processGuardedHiveWake({scheduled=false,operator=false}={}) {
   if(hiveWakeActive)return {state:"unknown",reason:"wake-in-progress"};
   hiveWakeActive=true;
@@ -903,15 +966,23 @@ async function processGuardedHiveWake({scheduled=false,operator=false}={}) {
     const io=await hiveWakeIO();
     const mailbox=await io.readRequest();
     const valid=validHiveWakeRequest(mailbox?.value);
-    if(!valid&&!scheduled&&!operator)return null;
+    if(!valid&&!scheduled&&!operator&&!hivePowerSelected())return null;
+    if(hivePowerSelected()&&!valid&&!scheduled&&!operator&&Date.now()-hivePowerLastPollAt<20_000)return null;
+    if(hivePowerSelected()){hivePowerLastPollAt=Date.now();hiveReadyObservedAt=0;}
     const now=Date.now();
     const request=valid?mailbox.value:{version:1,service:"hive",requestId:randomUUID().replaceAll("-",""),
       requestedAt:new Date(now).toISOString(),expiresAt:new Date(now+120000).toISOString()};
     const previous=valid?await io.readReceipt():null;
     // An already handled mailbox is not a reason to keep waking a service.
-    if(!scheduled&&!operator&&previous?.value?.requestId===request.requestId&&previous.value.state==="healthy")return null;
-    const result=await advanceHiveWake(request,io);
-    if(valid){
+    if(!hivePowerSelected()&&!scheduled&&!operator&&previous?.value?.requestId===request.requestId&&previous.value.state==="healthy")return null;
+    let result;
+    if(hivePowerSelected()){
+      const power=await hivePowerIO(io,{scheduled,operator,mailbox:valid?mailbox:null});
+      result=await advanceHivePower(power,{wake:valid||scheduled||operator,
+        adopt:process.env.HIVE_POWER_ADOPTION_VERIFIED==="true",pause:true,observation:hiveIdleObservationState});
+      hiveIdleObservationState=result.observation??null;
+    }else result=await advanceHiveWake(request,io);
+    if(valid&&(!hivePowerSelected()||previous?.value?.requestId!==request.requestId||previous?.value?.state!=="healthy")){
       const latest=await io.readRequest();
       if(latest?.etag===mailbox.etag&&validHiveWakeRequest(latest.value)){
         await io.writeReceipt({version:1,service:"hive",requestId:request.requestId,
@@ -922,12 +993,12 @@ async function processGuardedHiveWake({scheduled=false,operator=false}={}) {
     if(result.state==="healthy"){
       // Provider health is not application readiness, and only SAGE-routed
       // HIVE readiness may label the guarded lifecycle online.
-      const probe=await pingServiceHealth("hive");
+      const probe=hivePowerSelected()?{ok:true}:await pingServiceHealth("hive");
       hiveReadyObservedAt=probe.ok?Date.now():0;
       setServiceLifecycle("hive",probe.ok?"online":"starting",{reason:probe.ok?"guarded-hive-ready":"guarded-hive-readiness-unverified"});
     }else{
       hiveReadyObservedAt=0;
-      setServiceLifecycle("hive","starting",{reason:result.reason||"guarded-hive-awaiting-provider"});
+      setServiceLifecycle("hive",result.state==="paused"&&hivePowerSelected()?"standby":"starting",{reason:result.reason||"guarded-hive-awaiting-provider"});
     }
     await saveState();
     return result;
@@ -938,8 +1009,35 @@ async function processGuardedHiveWake({scheduled=false,operator=false}={}) {
   }finally{hiveWakeActive=false;}
 }
 
+// Explicit owner mailbox only, never a scheduled/ordinary HIVE login wake.
+// Run independently of publishing work; a slow provider observation cannot
+// hold the main tick. Durable conditional claims survive any process exit.
+let vaultWakeActive=false;
+async function processGuardedVaultWake(){
+  if(vaultWakeActive)return;
+  vaultWakeActive=true;
+  try{
+    if(CONFIG.stateBackend!=="r2"||!sageStateConfigured())return;
+    const io=createVaultWakeIO({client:stateClient(),bucket:r2StateConfig.bucket,stateKey:r2StateConfig.key,providerFetch:fetchWithTimeout});
+    const request=await io.readRequest();
+    if(!request)return;
+    const previous=await io.readReceipt(request);
+    if(previous?.value.state==="ready"&&validVaultWakeReceipt(previous.value,request))return;
+    let result;
+    try{result=await advanceVaultWake(request,io);}
+    catch{result={version:1,service:"vault-pair",actor:"hive-owner",requestId:request.requestId,
+      observedAt:new Date().toISOString(),state:"unknown",reason:"vault-controller-unverified",providerPauseSafe:false,
+      transport:null,crypto:null,proof:null};}
+    await io.writeReceipt(request,result,previous);
+  }catch{/* Exact receipt or durable claim remains authoritative; no automatic replay. */}
+  finally{vaultWakeActive=false;}
+}
+
 function ramsPowerEnabled() {
   return process.env.RAMS_POWER_DRAIN_ENABLED === "true";
+}
+function ramsIdlePauseEnabled() {
+  return ramsPowerEnabled() && process.env.RAMS_IDLE_PAUSE_ENABLED === "true";
 }
 
 async function ramsPowerIO() {
@@ -997,6 +1095,11 @@ async function ramsPowerIO() {
   return {
     assertOwner,
     readIntent: ledger.readIntent,
+    observation: ledger.observation,
+    baselineActivities: ledger.baselineActivities,
+    reserveActivity: ledger.reserveActivity,
+    settleActivity: ledger.settleActivity,
+    async readWake() { return readR2Json(wakeKey); },
     async wakeRequested() {
       const request = await readR2Json(wakeKey);
       return freshWakeRequest(request);
@@ -1020,12 +1123,19 @@ async function ramsPowerIO() {
         throw new Error("RAMS-power-gate-unverified");
       return data;
     },
-    async change(action, token, bootId) {
+    async change(action, token, bootId, expectedTransitionId) {
       await assertOwner();
-      const response = await api(gateUrl, power, "POST", { action, token, bootId });
+      const response = await api(gateUrl, power, "POST", { action, token, bootId,
+        ...(expectedTransitionId ? { expectedTransitionId } : {}) });
       // An explicit safety conflict is not an unknown mutation. Other errors
       // preserve the exact intent and fence for reconciliation.
-      if (response.status === 409) return { safe: false };
+      if (response.status === 409) {
+        if (!expectedTransitionId) return { safe: false };
+        const body = await response.json().catch(() => null);
+        return body?.safe === false && body.reason === "idle-transition-changed"
+          && body.currentBootId === bootId && body.expectedTransitionId === expectedTransitionId
+          ? body : { safe: false };
+      }
       if (!response.ok) throw new Error("RAMS-power-gate-write-unverified");
       return response.json();
     },
@@ -1062,9 +1172,90 @@ async function ramsPowerIO() {
   };
 }
 
+// Local active/pending lanes plus exact catalogued schedule and retained
+// receipts are supplementary; the independent conditional power ledger is
+// the durable authority across process restarts.
+function ramsScheduleHold(at = new Date()) {
+  const activeJobIds = [...new Set([...runningJobs, ...activeExecutionLanes.values(), ...pendingExecutionLanes.values()])];
+  return idleScheduleHold({ catalogue: jobs, activeJobIds, state, at,
+    isDue: (job, candidate, snapshot) => job.schedule?.type === "interval"
+      ? isIntervalJobDue(job, candidate, snapshot) : isTimedJobDue(job, candidate, snapshot),
+    isSettledRecovery: monthlyRecoverySettled });
+}
+async function idleControlHold() {
+  const current = await loadOperatorControl();
+  if (!current.schedulerEnabled || current.maintenanceMode) return "idle-operator-paused";
+  if (current.commands?.length)
+    return "idle-operator-command-pending";
+  return ramsScheduleHold();
+}
+async function idleWakeAndScheduleClear(io) {
+  try {
+    if (await idleControlHold()) return false;
+    const now = Date.now();
+    const wakeAt = wakeRequestTime(await io.readWake(), now);
+    return wakeAt === null || Number.isFinite(wakeAt) && now - wakeAt >= IDLE_COOLDOWN_MS;
+  } catch { return false; } // No permission to submit on an unreadable wake/control row.
+}
+async function reserveRamsActivity(job, runKey) {
+  if (!ramsIdlePauseEnabled() || jobUsesRams(job, jobs) !== true || job.lifecycle) return null;
+  const io = await ramsPowerIO();
+  await io.assertOwner();
+  await io.readIntent();
+  return io.reserveActivity(job.id, runKey);
+}
+async function settleRamsActivity(entry) {
+  if (!entry) return;
+  const io = await ramsPowerIO();
+  await io.assertOwner();
+  await io.readIntent();
+  await io.settleActivity(entry);
+}
+function ramsIdleBootReconcileEnabled() {
+  return ramsPowerEnabled() && process.env.RAMS_IDLE_BOOT_RECONCILE_ENABLED === "true";
+}
+let lastBootReconcileCheckAt = 0;
+async function maybeReconcileRamsBoot() {
+  if (!ramsIdleBootReconcileEnabled() || state.ramsPowerIntent || getServiceLifecycle("rams")?.state !== "online"
+      || Date.now() - lastBootReconcileCheckAt < IDLE_CHECK_INTERVAL_MS || ramsScheduleHold()) return false;
+  if (ramsPowerActionActive) return true;
+  lastBootReconcileCheckAt = Date.now();
+  ramsPowerActionActive = true;
+  try {
+    const io = await ramsPowerIO();
+    await io.assertOwner();
+    if (await io.readIntent() || await idleControlHold()) return true;
+    const observation = io.observation();
+    if (observation.activities?.length) return true;
+    if ((await io.provider()).status !== "HEALTHY" || !await io.ready()) return true;
+    const gate = await io.gate();
+    // A matching current boot needs no refresh; never reset an already
+    // established cooldown. An unknown/non-idle gate cannot be reconciled.
+    if (gate.state === "idle" && gate.bootId === gate.currentBootId) return false;
+    await reconcileStaleIdleBoot({ gate, observation, lifecycle: getServiceLifecycle("rams"),
+      wake: await io.readWake(), now: Date.now(), scheduleHold: await idleControlHold(),
+      io: { gate: io.gate, change: io.change, clear: async () => {
+        if (await io.readIntent()) return false;
+        const latest = io.observation();
+        return (latest.activities === null || Array.isArray(latest.activities) && !latest.activities.length)
+          && await idleWakeAndScheduleClear(io);
+      } } });
+    // Never attempt a provider pause in the same tick as reconciliation.
+    return true;
+  } catch { return true; }
+  finally { ramsPowerActionActive = false; }
+}
+let lastIdleCheckAt = 0;
+async function maybePauseIdleRams() {
+  if (!ramsIdlePauseEnabled() || state.ramsPowerIntent || getServiceLifecycle("rams")?.state !== "online"
+    || Date.now() - lastIdleCheckAt < IDLE_CHECK_INTERVAL_MS || ramsScheduleHold()) return;
+  lastIdleCheckAt = Date.now();
+  await guardedRamsPower("pause", { idle: true });
+}
+
 let ramsPowerActionActive = false;
 let lastRamsStandbyObservation = 0;
-async function guardedRamsPower(action) {
+async function guardedRamsPower(action, { idle = false } = {}) {
   if (ramsPowerActionActive) return { ok: false, pending: true, reason: "power-action-in-progress" };
   ramsPowerActionActive = true;
   try {
@@ -1075,11 +1266,64 @@ async function guardedRamsPower(action) {
     // pause against a recent operator wake; finish an already-started fence.
     if (action === "pause" && !state.ramsPowerIntent && await io.wakeRequested())
       return { ok: false, pending: true, reason: "operator-wake-reserved", service: "rams" };
+    if (idle && !state.ramsPowerIntent && io.observation().activities?.length) {
+      // Crash or CAS failure after a terminal result cannot strand idle
+      // forever. Only the exact persisted success receipt can settle one
+      // matching reservation, and settlement itself restarts cooldown.
+      const entry = completedActivityEntry(io.observation().activities, await readR2State());
+      if (entry) await io.settleActivity(entry);
+      return { ok: false, pending: true, reason: "rams-durable-work-held-or-reconciled", service: "rams" };
+    }
+    if (action === "pause" && !state.ramsPowerIntent && ramsIdlePauseEnabled()
+        && io.observation().activities?.length)
+      return { ok: false, pending: true, reason: "rams-durable-work-held", service: "rams" };
+    if (idle) {
+      if (!ramsIdlePauseEnabled() || state.ramsPowerIntent || await idleControlHold())
+        return { ok: false, pending: true, reason: "idle-admission-held", service: "rams" };
+      // The guarded controller performs provider identity/readiness and gate
+      // verification first. Refresh the exact existing conditional ledger and
+      // check wake last, immediately before its CAS.
+      let certifiedTransition = null;
+      io.beforeFence = async gate => {
+        const hold = await idleControlHold();
+        if (await io.readIntent()) return false;
+        const observation = io.observation();
+        const result = idleAdmission({ gate, observation, lifecycle: getServiceLifecycle("rams"),
+          wake: await io.readWake(), now: Date.now(), scheduleHold: hold, allowBaseline: true });
+        if (!result.allowed) return false;
+        if (observation.activities === null) {
+          // First adoption never pauses: establish a durable baseline and wait
+          // another full cooldown. Existing historical work is not invented.
+          await io.baselineActivities();
+          return false;
+        }
+        certifiedTransition = { transitionId: gate.transitionId, bootId: gate.currentBootId, recordedAt: gate.recordedAt };
+        return true;
+      };
+      io.beforeAcquire = async () => {
+        try {
+          const current = await io.gate();
+          if (current.state !== "idle" || current.dependenciesReady !== true || current.idleTransitionCAS !== 1
+             || current.currentBootId !== certifiedTransition?.bootId
+             || current.transitionId !== certifiedTransition.transitionId
+             || current.recordedAt !== certifiedTransition.recordedAt) return false;
+          return idleWakeAndScheduleClear(io);
+        } catch { return false; }
+      };
+      io.beforeSend = () => idleWakeAndScheduleClear(io);
+    }
     const result = await advanceRamsPower(action, state.ramsPowerIntent, io);
     if (result.ok) {
       if (action === "observe-resume" && result.state === "standby") return { ...result, service: "rams" };
       setServiceLifecycle("rams", result.state, { reason: "guarded-power-confirmed", lastAction: action });
       await saveState();
+    } else if (idle && !state.ramsPowerIntent && ["idle-fence-cancelled-before-acquisition", "idle-fence-cancelled-before-provider", "idle-transition-changed"].includes(result.reason)) {
+      // A cancelled new fence must not strand a healthy service in the
+      // display's "starting" state. Only actual fresh readiness may restore it.
+      if (await io.ready() && (await io.gate()).state === "idle") {
+        setServiceLifecycle("rams", "online", { reason: result.reason });
+        await saveState();
+      }
     } else if (state.ramsPowerIntent) {
       setServiceLifecycle("rams", "starting", { reason: result.reason });
       await saveState();
@@ -1234,6 +1478,7 @@ export async function requestServiceResume(serviceKey, { reason = "on-demand-req
   }
   await loadState();
   if (key === "rams" && ramsPowerEnabled()) return guardedRamsPower("resume");
+  if (key === "hive" && hivePowerSelected() && !hiveWakeEnabled()) return {ok:false,pending:true,service:key,reason:"hive-power-configuration-unverified"};
   if (key === "hive" && hiveWakeEnabled()) {
     if (state.operator.maintenanceMode) return {ok:false,pending:true,service:key,reason:"maintenance-mode"};
     const result=await processGuardedHiveWake({operator:true});
@@ -1295,7 +1540,7 @@ export async function requestServicePause(serviceKey, { reason = "on-demand-requ
   }
   await loadState();
   if (key === "rams" && ramsPowerEnabled()) return guardedRamsPower("pause");
-  if (key === "hive" && hiveWakeEnabled()) return {ok:false,pending:true,service:key,reason:"hive-session-drain-unverified"};
+  if (key === "hive" && (hiveWakeEnabled() || hivePowerSelected())) return {ok:false,pending:true,service:key,reason:"hive-session-drain-unverified"};
   const current = getServiceLifecycle(key);
   if (current.state === "busy") {
     return { ok: false, error: "service-busy", ...current };
@@ -1454,6 +1699,9 @@ export function resultSummary(result) {
     asyncStatus: result.asyncJob?.status || result.asyncFailure?.status || null,
     asyncId: result.asyncJob?.asyncId || result.asyncFailure?.asyncId || null,
     asyncPolicyFailures: result.asyncFailure?.responsePolicy?.failures || [],
+    ...(result.ramsIdleActivityTerminal === true ? {
+      ramsIdleActivityTerminal: true, ramsIdleActivityStartedAt: result.ramsIdleActivityStartedAt,
+    } : {}),
     ...(result.job === MAILBOX_CLEANUP_JOB ? { mailboxCleanupOutcome: result.mailboxCleanupOutcome || null } : {}),
     ...(result.job === "comms-hub-weekly-intelligence-reflection" ? {
       reflectionOutcome: result.responsePolicy?.observations?.find((entry) => entry.type === "weeklyIntelligenceReflection") || null,
@@ -2009,11 +2257,11 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
     };
   }
 
-  if (hiveWakeEnabled() && job.requiredServices?.includes("hive")) {
+  if ((hiveWakeEnabled() || hivePowerSelected()) && job.requiredServices?.includes("hive")) {
     const control=await loadOperatorControl();
     if(!control.maintenanceMode && (force || Date.now()-hiveReadyObservedAt>20_000))
       await processGuardedHiveWake({scheduled:!force,operator:force});
-    if(control.maintenanceMode||!hiveReadyObservedAt||Date.now()-hiveReadyObservedAt>20_000||
+    if(control.maintenanceMode||(hivePowerSelected()&&hiveWakeActive)||!hiveReadyObservedAt||Date.now()-hiveReadyObservedAt>20_000||
        getServiceLifecycle("hive")?.state!=="online"){
       return {job:job.id,group:job.group,ok:false,pending:true,skipped:true,
         reason:"guarded-hive-readiness-unverified",runKey,trigger,startedAt:startedAt.toISOString(),
@@ -2136,6 +2384,8 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
 
   console.log(JSON.stringify({ ...logBase, event: "job-started", payload: payload || null }));
 
+  let activity = null;
+  let activityTerminal = false;
   try {
     // Record intent before an expensive audit admission. A crash at the
     // request boundary may miss this slot but cannot replay it; later slots
@@ -2144,6 +2394,15 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
       const gate = await ramsPauseReadiness();
       if (!gate.safe) return { job: job.id, group: job.group, ok: null, skipped: true, pending: true,
         reason: gate.reason, runKey, trigger, startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), durationMs: 0 };
+    }
+    try {
+      activity = await reserveRamsActivity(job, runKey);
+    } catch {
+      // No uncertain dispatch when a new idle pause could concurrently fence
+      // this service. Leave the original schedule eligible without replay.
+      return { job: job.id, group: job.group, ok: null, skipped: true, pending: true,
+        reason: "rams-activity-reservation-unverified", runKey, trigger,
+        startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), durationMs: 0 };
     }
     if (job.websiteDiscoveryRecurring || ((job.monthlyAuditKind || job.oneOffAuditKind) && job.asyncStatus)) {
       state.lastRunKeys[job.id] = runKey;
@@ -2298,8 +2557,17 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
       });
     }
 
+    // A RAMS rebuild POST returns 202, not a terminal receipt. Preserve its
+    // reservation rather than treating HTTP acceptance as completed work.
+    const activitySettled = Boolean(activity && jobOk && (job.method === "GET" ||
+      (job.asyncStatus && asyncJob && (job.asyncStatus.successStatuses || ["completed"]).includes(asyncJob.status))));
+    if (activitySettled) {
+      result.ramsIdleActivityTerminal = true;
+      result.ramsIdleActivityStartedAt = activity.startedAt;
+    }
     rememberResult(result);
     await saveState();
+    activityTerminal = activitySettled;
     if (!jobOk) await emitJobFailureAlert(job, result);
     console.log(JSON.stringify(result));
 
@@ -2364,6 +2632,10 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
     console.log(JSON.stringify(result));
     return result;
   } finally {
+    if (activityTerminal && activity) {
+      try { await settleRamsActivity(activity); }
+      catch { console.warn(JSON.stringify({ service: SERVICE_NAME, event: "rams-activity-settlement-unverified", job: job.id })); }
+    }
     runningJobs.delete(job.id);
     if (job.executionLane && activeExecutionLanes.get(job.executionLane) === job.id) {
       activeExecutionLanes.delete(job.executionLane);
@@ -2459,8 +2731,13 @@ export async function runDueJobs({ at = new Date(), trigger = "scheduled-tick" }
   if (hiveWakeEnabled() && !state.operator.maintenanceMode) {
     const scheduled=state.operator.schedulerEnabled && jobs.some(job =>
       job.requiredServices?.includes("hive") && jobScheduleDue(job,at,state));
-    await processGuardedHiveWake({scheduled});
+    // Idle observation is independent of the production scheduler. A slow
+    // HIVE-only custody lookup must not hold other services' work windows.
+    if(hivePowerSelected()&&!scheduled)void processGuardedHiveWake({scheduled});
+    else await processGuardedHiveWake({scheduled});
   }
+
+  if (vaultWakeEnabled() && !state.operator.maintenanceMode) void processGuardedVaultWake();
 
   // The R2 operator-control object is reserved for MAST's own maintenance/scheduler
   // commands. HIVE performs user-requested AIMS/RAMS wake actions directly through
@@ -2500,6 +2777,7 @@ export async function runDueJobs({ at = new Date(), trigger = "scheduled-tick" }
   const results = [];
 
   if (!due.length) {
+    if (!await maybeReconcileRamsBoot()) await maybePauseIdleRams();
     await saveState();
     return {
       ok: true,
