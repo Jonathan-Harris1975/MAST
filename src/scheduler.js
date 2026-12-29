@@ -11,7 +11,7 @@ import { sendOperationalEvent } from "./alerts.js";
 import { evaluateResponsePolicy } from "./response-policy.js";
 import { advanceRamsPower } from "./rams-power-control.js";
 import { createPowerLedger, soleHealthyInstance, freshWakeRequest, wakeRequestTime } from "./rams-power-ledger.js";
-import { idleAdmission, idleScheduleHold, jobUsesRams, completedActivityEntry, IDLE_CHECK_INTERVAL_MS, IDLE_COOLDOWN_MS } from "./rams-idle-control.js";
+import { reconcileStaleIdleBoot, idleAdmission, idleScheduleHold, jobUsesRams, completedActivityEntry, IDLE_CHECK_INTERVAL_MS, IDLE_COOLDOWN_MS } from "./rams-idle-control.js";
 import { advanceHiveWake, validHiveWakeRequest } from "./hive-wake-control.js";
 
 const MAILBOX_CLEANUP_JOB = "onecom-mailbox-cleanup";
@@ -1116,6 +1116,40 @@ async function settleRamsActivity(entry) {
   await io.assertOwner();
   await io.readIntent();
   await io.settleActivity(entry);
+}
+function ramsIdleBootReconcileEnabled() {
+  return ramsPowerEnabled() && process.env.RAMS_IDLE_BOOT_RECONCILE_ENABLED === "true";
+}
+let lastBootReconcileCheckAt = 0;
+async function maybeReconcileRamsBoot() {
+  if (!ramsIdleBootReconcileEnabled() || state.ramsPowerIntent || getServiceLifecycle("rams")?.state !== "online"
+      || Date.now() - lastBootReconcileCheckAt < IDLE_CHECK_INTERVAL_MS || ramsScheduleHold()) return false;
+  if (ramsPowerActionActive) return true;
+  lastBootReconcileCheckAt = Date.now();
+  ramsPowerActionActive = true;
+  try {
+    const io = await ramsPowerIO();
+    await io.assertOwner();
+    if (await io.readIntent() || await idleControlHold()) return true;
+    const observation = io.observation();
+    if (observation.activities?.length) return true;
+    if ((await io.provider()).status !== "HEALTHY" || !await io.ready()) return true;
+    const gate = await io.gate();
+    // A matching current boot needs no refresh; never reset an already
+    // established cooldown. An unknown/non-idle gate cannot be reconciled.
+    if (gate.state === "idle" && gate.bootId === gate.currentBootId) return false;
+    await reconcileStaleIdleBoot({ gate, observation, lifecycle: getServiceLifecycle("rams"),
+      wake: await io.readWake(), now: Date.now(), scheduleHold: await idleControlHold(),
+      io: { gate: io.gate, change: io.change, clear: async () => {
+        if (await io.readIntent()) return false;
+        const latest = io.observation();
+        return (latest.activities === null || Array.isArray(latest.activities) && !latest.activities.length)
+          && await idleWakeAndScheduleClear(io);
+      } } });
+    // Never attempt a provider pause in the same tick as reconciliation.
+    return true;
+  } catch { return true; }
+  finally { ramsPowerActionActive = false; }
 }
 let lastIdleCheckAt = 0;
 async function maybePauseIdleRams() {
@@ -2643,7 +2677,7 @@ export async function runDueJobs({ at = new Date(), trigger = "scheduled-tick" }
   const results = [];
 
   if (!due.length) {
-    await maybePauseIdleRams();
+    if (!await maybeReconcileRamsBoot()) await maybePauseIdleRams();
     await saveState();
     return {
       ok: true,

@@ -79,3 +79,17 @@ reconciliation. Once provider intent is persisted, a new wake waits until
 provider PAUSED is observed, then resumes through the existing controller.
 No provider pause POST is retried. Disable the idle flag for rollback; retain
 all state and existing guarded power / normal audit controls.
+
+
+### Stale idle boot after a runtime restart
+
+`RAMS_IDLE_BOOT_RECONCILE_ENABLED=false` by default. This independent staged
+controller never submits pause, resume or audit jobs and does not depend on
+`RAMS_IDLE_PAUSE_ENABLED`. Only a no-due-work tick, the existing exclusive
+MAST owner, authenticated private RAMS health and an exact stale idle gate may
+request `reconcile-idle`. The existing dedicated power credential, original
+R2 ETag, empty active-remediation prefix and exact old transition/current boot
+are mandatory; work/drain, unreadable or mismatched state fail closed. The
+fresh persisted idle timestamp restarts the normal 60-minute cooldown; the
+same boot is never refreshed again. This is not public-origin retirement
+evidence and does not activate idle provider pause.

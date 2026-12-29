@@ -1,5 +1,6 @@
 // Idle pause is deliberately separate from the existing guarded power protocol.
 // No provider operations here: callers must use the same exclusive R2 controller.
+import { randomUUID } from "node:crypto";
 import { wakeRequestTime } from "./rams-power-ledger.js";
 
 export const IDLE_COOLDOWN_MS = 60 * 60_000;
@@ -87,4 +88,36 @@ export function idleAdmission({ gate, observation, lifecycle, wake, now, schedul
   if (now - Math.max(...times) < IDLE_COOLDOWN_MS)
     return { allowed: false, reason: "idle-cooldown" };
   return { allowed: true, reason: "idle-cooldown-certified" };
+}
+
+
+// The stale boot is idle but not yet eligible for provider pause. Reconcile
+// the existing CAS gate only; this operation never submits a provider action.
+export async function reconcileStaleIdleBoot({ gate, observation, lifecycle, wake, now, scheduleHold, io }) {
+  if (scheduleHold || !Number.isFinite(now) || !observation || observation.intent !== null
+    || lifecycle?.state !== "online" || (observation.activities !== null &&
+      (!Array.isArray(observation.activities) || observation.activities.length))
+    || !gate || gate.state !== "idle" || gate.dependenciesReady !== true || gate.schemaVersion !== 1
+    || gate.idleTransitionCAS !== 1 || gate.idleBootReconcileCAS !== 1
+    || !HEX.test(gate.currentBootId || "") || !HEX.test(gate.bootId || "")
+    || gate.bootId === gate.currentBootId || !HEX.test(gate.transitionId || "")) return false;
+  const recordedAt = Date.parse(gate.recordedAt || "");
+  const wakeAt = wakeRequestTime(wake, now);
+  if (!Number.isFinite(recordedAt) || recordedAt > now + 5_000
+    || (wakeAt !== null && (!Number.isFinite(wakeAt) || now - wakeAt < IDLE_COOLDOWN_MS))) return false;
+  const current = await io.gate();
+  if (current.state !== "idle" || current.currentBootId !== gate.currentBootId || current.bootId !== gate.bootId
+    || current.dependenciesReady !== true || current.idleBootReconcileCAS !== 1
+    || current.transitionId !== gate.transitionId || current.recordedAt !== gate.recordedAt
+    || !await io.clear()) return false;
+  const result = await io.change("reconcile-idle", randomUUID().replaceAll("-", ""), gate.currentBootId, gate.transitionId);
+  if (result?.reconciled !== true || result.currentBootId !== gate.currentBootId
+    || result.expectedTransitionId !== gate.transitionId || !HEX.test(result.transitionId || "")
+    || result.transitionId === gate.transitionId) return false;
+  const fresh = await io.gate();
+  const freshTime = Date.parse(fresh.recordedAt || "");
+  return fresh.state === "idle" && fresh.currentBootId === gate.currentBootId && fresh.bootId === gate.currentBootId
+    && fresh.dependenciesReady === true && fresh.idleBootReconcileCAS === 1
+    && fresh.transitionId === result.transitionId && fresh.recordedAt === result.recordedAt
+    && Number.isFinite(freshTime) && freshTime >= now - 5_000 && freshTime > recordedAt;
 }
