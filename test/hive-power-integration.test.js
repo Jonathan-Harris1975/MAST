@@ -90,6 +90,19 @@ test("actual MAST HIVE service controls hold selected mode when provider release
   assert.equal(calls.filter(c=>c.method==="POST").length,0);
   assert.ok(calls.some(c=>c.url.endsWith("/v1/runtime/boot-custody")));
   assert.ok(calls.some(c=>c.url.endsWith("/readyz")));
+  // Direct owner wake must never freeze a rollout even with all pins valid.
+  process.env.HIVE_POWER_ROLLOUT_ENABLED="true";
+  process.env.HIVE_POWER_ROLLOUT_ID="e".repeat(32);
+  process.env.HIVE_POWER_ROLLOUT_PHASE="prepare";
+  assert.equal((await requestServiceResume("hive")).reason,"hive-rollout-work-protected");
+  assert.equal(calls.filter(c=>c.method==="POST").length,0);
+  gate={...gate,state:"rollout_frozen",revision:2,drainToken:process.env.HIVE_POWER_ROLLOUT_ID};
+  process.env.HIVE_POWER_ROLLOUT_PHASE="commit";
+  assert.equal((await requestServiceResume("hive")).reason,"hive-rollout-work-or-wake-protected");
+  assert.equal(calls.filter(c=>c.method==="POST").length,0);
+  delete process.env.HIVE_POWER_ROLLOUT_ID;
+  assert.equal((await requestServiceResume("hive")).reason,"hive-rollout-owner-intent-unverified");
+  assert.equal(calls.filter(c=>c.method==="POST").length,0);
  }finally{
   globalThis.fetch=oldFetch;
   for(const key of Object.keys(process.env))if(!Object.hasOwn(previous,key))delete process.env[key];

@@ -106,3 +106,55 @@ Rollback before any provider claim uses only the known-unsent cancellation
 with exact frozen revision/token. After a claim never erase it, disable the
 gate or fall back to the legacy public/provider path; reconcile exact actual
 provider/boot and release first. New flags remain false in committed config.
+
+## Explicit governed release or route rollout (source stage, off)
+
+A verified admitting boot cannot be replaced by ordinary pause/resume or an
+in-place reset. The owner must explicitly select the matching nonsecret
+`HIVE_POWER_ROLLOUT_ID` (32 lower-hex, unique) and
+`HIVE_POWER_ROLLOUT_ENABLED=true` in MAST and SAGE, with the exact MAST
+`HIVE_POWER_ROLLOUT_PHASE` below. All new settings default off/empty. Do not
+clear the token or disable the authoritative gate during a rollout. SAGE
+retains the immutable used/cancelled/completed rollout history and denies
+ordinary HIVE legacy provider writes while the durable rollout gate remains,
+independently of flags.
+
+1. **Prepare** (`prepare`): keep old owner-approved release pins. MAST
+   independently verifies exact old active/latest deployment, release hash,
+   sole healthy instance, authenticated private boot/readiness and exclusive
+   MAST owner. Confirm zero D1 work/session inventory, no unresolved mailbox,
+   active/upcoming HIVE job or owner command/wake. Recheck all observations
+   before fixed `prepare-rollout` CAS, which records `rollout_frozen` and the
+   exact owner token. No provider mutation or deployment is initiated.
+2. **Commit** (`commit`): separate explicit owner step. Same old boot/release,
+   token, exact gate revision and all no-work/no-wake checks are verified again
+   before fixed `commit-rollout` CAS. Only exact `rollout_committed` readback
+   permits the owner to perform the separately authorized external release,
+   configuration or route deployment. MAST itself never calls a provider
+   deployment API. A lost response is held and reobserved, never replayed.
+3. **Cancel** (`cancel`): only before commit, while still the exact unchanged
+   old warm boot/release with the matching frozen token. `cancel-rollout`
+   reopens known-unsent custody in the existing gate. No cancellation after
+   commit or on changed/unknown provider identity.
+4. **Rebind** (`rebind`): after the explicit external deployment, configure
+   independently verified new MAST deployment ID/release hash and SAGE
+   provider-approved deployment ID/Git SHA. MAST verifies sole healthy
+   actual NEW active/latest deployment ID, new hash, new instance and new
+   boot (all differ from old), authenticated private readiness, exact owner
+   token and same committed gate, then repeats independent identity proof
+   before fixed `rebind-rollout` CAS. Retained login requests may wait during
+   the fence and do not prevent exact new-release reopening. Normal admission
+   is healthy only on the exact new admitting identity readback.
+
+All rollout operations use existing authenticated fixed SAGE runtime paths
+and the existing upstream provider bearer solely for SAGE's owner-approved
+read-only release verification. No new API credential, deployment endpoint,
+public route, D1 binding, provider write or added recurring cost is introduced.
+While rollout is selected, MAST refuses ordinary automatic pause or legacy
+resume even if configuration is malformed. A retained rollout state without
+its matching explicit phase/token is held, not reset or opened. Clear the
+explicit rollout selection only after independently verified cancellation or
+completed rebind; actual production acceptance must prove original route
+denial (not generic app error), fresh authenticated native/private calls and
+the next ordinary governance window, with equivalent internal security
+coverage. Local fixtures never perform external rollout or power operations.

@@ -8,7 +8,9 @@ export const HIVE_IDLE_PROTECT_MS = 5 * 60_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const HEX32 = /^[0-9a-f]{32}$/;
 const HASH = /^[0-9a-f]{64}$/;
-const STATES = new Set(["observing","admitting","frozen","pause_claimed","paused","resume_claimed"]);
+const STATES = new Set(["observing","admitting","frozen","pause_claimed","paused","resume_claimed","rollout_frozen","rollout_committed"]);
+const ROLLOUT_STATES=new Set(["rollout_frozen","rollout_committed"]);
+const ROLLOUT_PHASES=new Set(["prepare","commit","cancel","rebind"]);
 const keys = (body, names) => !!body && typeof body === "object" && !Array.isArray(body)
   && Object.keys(body).sort().join(",") === names.slice().sort().join(",");
 const matches = (pattern,value) => typeof value === "string" && pattern.test(value);
@@ -126,14 +128,107 @@ async function readProvider(io) {
   return {provider,release,observed:verifiedHiveProvider(provider.service,provider.instances,io.serviceId)};
 }
 
+// An owner-selected rollout never initiates a deployment or a provider
+// mutation. The explicit commit establishes the external deployment boundary;
+// afterwards only the matching token plus independently proven new release,
+// boot and instance may reopen the durable gate.
+export function hiveRolloutSelection(env=process.env){
+  const selected=env.HIVE_POWER_ROLLOUT_ENABLED==="true" ||
+    Boolean(env.HIVE_POWER_ROLLOUT_ID||env.HIVE_POWER_ROLLOUT_PHASE);
+  if(!selected)return null;
+  return {enabled:env.HIVE_POWER_ROLLOUT_ENABLED==="true",id:env.HIVE_POWER_ROLLOUT_ID,
+    phase:env.HIVE_POWER_ROLLOUT_PHASE};
+}
+function validRollout(value){
+  return keys(value,["enabled","id","phase"])&&value.enabled===true&&matches(HEX32,value.id)&&ROLLOUT_PHASES.has(value.phase);
+}
+async function advanceHiveRollout(io,gate,current,rollout,wake){
+  const hold=(state,reason)=>response(state,reason,{observation:null});
+  if(!validRollout(rollout))return hold("blocked","hive-rollout-owner-intent-unverified");
+  if(!current.release)return hold("unknown","hive-provider-release-proof-unavailable");
+  if(!["admitting","rollout_frozen","rollout_committed"].includes(gate.state))
+    return hold("blocked","hive-rollout-requires-warm-admitting-gate");
+  if(ROLLOUT_STATES.has(gate.state)&&gate.drainToken!==rollout.id)
+    return hold("blocked","hive-rollout-token-mismatch");
+  const proof=await warmProof(io,current.provider,current.release);
+  if(!proof)return hold("unknown","hive-rollout-boot-unverified");
+  const oldMatches=sameIdentity(gate,proof);
+  if(gate.state==="admitting"){
+    if(!oldMatches)return hold("unknown","hive-rollout-release-drift");
+    // After verified cancel/rebind, leaving the explicit owner phase selected
+    // does not repeat an action or permit ordinary idle pause.
+    if(rollout.phase!=="prepare")
+      return hold("healthy","hive-rollout-awaiting-owner-intent");
+    if(wake||!zero(gate)||await io.hold())return hold("healthy","hive-rollout-work-protected");
+    await io.assertOwner();
+    const stable=await readProvider(io), fresh=stable.release&&await warmProof(io,stable.provider,stable.release);
+    const latest=await io.status();
+    if(!fresh||!sameIdentity(gate,fresh)||!validHivePowerGate(latest)||latest.state!=="admitting"||
+      latest.revision!==gate.revision||!sameIdentity(latest,gate)||!zero(latest)||await io.hold())
+      return hold("unknown","hive-rollout-prepare-readback-unverified");
+    const frozen=await io.action("prepare-rollout",{...identity(gate),drainToken:rollout.id});
+    if(!exactNext(gate,frozen,"rollout_frozen",a=>sameIdentity(a,gate)&&a.drainToken===rollout.id))
+      return hold("unknown","hive-rollout-prepare-unverified");
+    return hold("starting","hive-rollout-frozen");
+  }
+  if(gate.state==="rollout_frozen"){
+    if(!oldMatches)return hold("unknown","hive-rollout-old-release-drift");
+    if(!["commit","cancel"].includes(rollout.phase))
+      return hold("starting","hive-rollout-awaiting-commit-or-cancel");
+    if(rollout.phase==="commit"&&(wake||await io.hold()))
+      return hold("blocked","hive-rollout-work-or-wake-protected");
+    await io.assertOwner();
+    const stable=await readProvider(io), fresh=stable.release&&await warmProof(io,stable.provider,stable.release);
+    const latest=await io.status();
+    if(!fresh||!sameIdentity(gate,fresh)||!validHivePowerGate(latest)||latest.state!=="rollout_frozen"||
+      latest.revision!==gate.revision||!sameDrain(latest,gate))
+      return hold("unknown","hive-rollout-old-boot-readback-unverified");
+    if(rollout.phase==="commit"&&(wake||await io.hold()))
+      return hold("blocked","hive-rollout-work-or-wake-protected");
+    const action=rollout.phase==="commit"?"commit-rollout":"cancel-rollout";
+    const target=rollout.phase==="commit"?"rollout_committed":"admitting";
+    const result=await io.action(action,drain(gate));
+    if(!exactNext(gate,result,target,a=>sameIdentity(a,gate)&&
+      (target==="admitting"?a.drainToken===null:a.drainToken===rollout.id)))
+      return hold("unknown","hive-rollout-"+rollout.phase+"-unverified");
+    return hold(target==="admitting"?"healthy":"starting",target==="admitting"?
+      "hive-rollout-known-unsent-cancelled":"hive-rollout-committed-awaiting-owner-deployment");
+  }
+  if(rollout.phase!=="rebind")return hold("starting","hive-rollout-awaiting-owner-deployment");
+  if(proof.bootId===gate.bootId||proof.instanceId===gate.instanceId||
+    proof.deploymentId===gate.deploymentId||proof.releaseHash===gate.releaseHash)
+    return hold("unknown","hive-rollout-new-release-or-boot-unverified");
+  await io.assertOwner();
+  const stable=await readProvider(io), second=stable.release&&await warmProof(io,stable.provider,stable.release);
+  const latest=await io.status();
+  if(!second||!sameIdentity(second,proof)||!validHivePowerGate(latest)||latest.state!=="rollout_committed"||
+    latest.revision!==gate.revision||!sameDrain(latest,gate))
+    return hold("unknown","hive-rollout-new-boot-readback-unverified");
+  // Waiting login is expected during committed rollout; it may not block
+  // the exact new-boot reopening and cannot authorize the deployment itself.
+  const rebound=await io.action("rebind-rollout",{...drain(gate),newBootId:proof.bootId,
+    newInstanceId:proof.instanceId,newDeploymentId:proof.deploymentId,newReleaseHash:proof.releaseHash});
+  if(!exactNext(gate,rebound,"admitting",a=>sameIdentity(a,proof)&&a.drainToken===null))
+    return hold("unknown","hive-rollout-rebind-unverified");
+  return hold("healthy","hive-rollout-new-release-rebound");
+}
+
 // All writes are distinct CAS transitions on SAGE. A failed/ambiguous mutation
 // returns unknown and is never retried in this call or reconstructed as unsent.
-export async function advanceHivePower(io,{wake=false,adopt=false,pause=false,observation=null}={}) {
+export async function advanceHivePower(io,{wake=false,adopt=false,pause=false,observation=null,rollout=null}={}) {
   try {
     await io.assertOwner();
     const gate=await io.status();
     if (!validHivePowerGate(gate)) return response("unknown","hive-power-gate-unverified",{observation:null});
+    // A retained rollout gate cannot ever fall into regular power handling,
+    // even if the owner intent flag or token has been removed.
+    if(ROLLOUT_STATES.has(gate.state)&&!validRollout(rollout))
+      return response("blocked","hive-rollout-owner-intent-unverified",{observation:null});
+    if(rollout!==null&&!validRollout(rollout))
+      return response("blocked","hive-rollout-owner-intent-unverified",{observation:null});
     const current=await readProvider(io);
+    if(rollout!==null||ROLLOUT_STATES.has(gate.state))
+      return await advanceHiveRollout(io,gate,current,rollout,wake);
     if (!current.release) return response("unknown","hive-provider-release-proof-unavailable",{observation:null});
     const {provider,release,observed}=current;
     const now=io.now();
