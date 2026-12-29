@@ -1,4 +1,4 @@
-import { aimsUrl, ramsUrl } from "./service-origins.js";
+import { aimsUrl, ramsUrl, hiveUrl } from "./service-origins.js";
 
 export const SERVICE_NAME = "MAST";
 export const LOCAL_TIME_ZONE = "Europe/London";
@@ -1292,10 +1292,6 @@ const koyebPowerJobs = koyebPowerManagementEnabled()
 // catalogues, benchmarks/ranks eligible models and may promote sufficiently high-confidence
 // defaults. The Model Registry is persisted to D1 and restored at HIVE startup, while the
 // AI Council run history provides the audit trail.
-function hiveBaseUrl() {
-  return String(process.env.HIVE_BASE_URL || "https://liable-loreen-jonathanharris-57884580.koyeb.app").replace(/\/+$/, "");
-}
-
 function hiveJob({
   id,
   group,
@@ -1310,7 +1306,7 @@ function hiveJob({
   requestRetries = null,
   consumeFailureWindow = false,
 }) {
-  const url = `${hiveBaseUrl()}${targetPath}`;
+  const url = hiveUrl(targetPath);
   const shared = {
     id,
     group,
@@ -1325,9 +1321,10 @@ function hiveJob({
     requestRetries,
     consumeFailureWindow,
   };
-  return method === "POST"
+  const job = method === "POST"
     ? postJob({ ...shared, urlEnv: null, fallbackUrl: url, body: body || {} })
     : getJob({ ...shared, urlEnv: null, fallbackUrl: url });
+  return { ...job, serviceOrigin: "hive" };
 }
 
 const hiveGovernanceDailyJobs = [

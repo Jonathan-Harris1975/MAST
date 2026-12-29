@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {GetObjectCommand,PutObjectCommand,DeleteObjectCommand} from "@aws-sdk/client-s3";
-import {fetchThroughSage,createSageStateClient,sageStateConfigured,sageRuntimeConfigured,isSageExternal} from "../src/sage-egress.js";
+import {fetchThroughSage,createSageStateClient,sageStateConfigured,sageRuntimeConfigured,isSageExternal,isSingleDispatch} from "../src/sage-egress.js";
 const env={MAST_SAGE_RUNTIME_ENABLED:"true",MAST_SAGE_STATE_ENABLED:"true",MAST_SAGE_EDGE_URL:"https://sage.jonathan-harris.online",MAST_SAGE_RUNTIME_TOKEN:"a".repeat(43),
  AIMS_PRIVATE_MESH:"true",AIMS_BASE_URL:"http://aims.zeroth-kara.internal:3000",RAMS_PRIVATE_MESH:"true",RAMS_BASE_URL:"http://rams.static-helaina.internal:8000",R2_BUCKET_META_SYSTEM:"metasystem",KOYEB_SERVICE_ID_RAMS:"11111111-1111-1111-1111-111111111111"};
 test("selected gateway forwards exact target path, credentials only to SAGE and deterministic identity",async()=>{
@@ -63,4 +63,34 @@ test("HIVE wake mailbox is read-only and the intent and receipt require exact co
 test("guarded HIVE cannot silently restore its public route if SAGE is disabled",async()=>{
  const disabled={...env,MAST_SAGE_RUNTIME_ENABLED:"false",HIVE_GUARDED_WAKE_ENABLED:"true"};
  await assert.rejects(fetchThroughSage("https://liable-loreen-jonathanharris-57884580.koyeb.app/readyz",{},disabled,()=>{throw Error("must-not-fetch");}),/guarded-hive-sage-required/);
+});
+
+test("selected HIVE native mesh confines origin, paths, credentials and single-dispatch semantics",async()=>{
+ const origin="http://hive.liable-loreen.internal:8000";
+ const selected={...env,HIVE_PRIVATE_MESH:"true",HIVE_BASE_URL:origin,HIVE_HEALTH_URL:origin+"/livez",OPS_ALERT_WEBHOOK_URL:origin+"/v1/ops/events"};
+ assert.equal(sageRuntimeConfigured(selected),true);
+ for(const [path,method] of [["/readyz","GET"],["/v1/runtime/readiness","GET"],["/v1/repositories/refresh-jobs/fixture","GET"],["/v1/monthly-review/generate","POST"],["/v1/ops/events","POST"]]){
+   const auth="Bearer fixture";let sent=0;
+   await fetchThroughSage(origin+path,{method,headers:{authorization:auth},...(method==="POST"?{body:"{}"}:{})},selected,async(u,o)=>{
+    sent++;assert.equal(u,origin+path);assert.deepEqual(o.headers,{authorization:auth});assert.equal(o.redirect,"error");return Response.json({ok:true});
+   });
+   assert.equal(sent,1);assert.equal(isSageExternal(origin+path,selected),false);
+   assert.equal(isSingleDispatch(origin+path,selected),true);
+ }
+ for(const [url,options] of [
+  ["https://liable-loreen-jonathanharris-57884580.koyeb.app/readyz",{}],
+  ["http://hive.liable-loreen.internal:8001/readyz",{}],
+  [origin+"/v1/chat",{method:"POST",body:"{}"}],
+  [origin+"/readyz",{method:"POST",body:"{}"}],
+  [origin+"/readyz?x=1",{}],
+  ["http://user@hive.liable-loreen.internal:8000/readyz",{}],
+  [origin+"/readyz#forbidden",{}],
+  [origin+"/readyz",{body:"{}"}],
+ ]) await assert.rejects(fetchThroughSage(url,options,selected,()=>{throw Error("unexpected fetch")}),/denied/);
+ for(const broken of [{HIVE_BASE_URL:"https://public.example"},{HIVE_HEALTH_URL:"https://public.example/livez"},{OPS_ALERT_WEBHOOK_URL:"https://public.example/v1/ops/events"},{MAST_SAGE_RUNTIME_ENABLED:"false"},{MAST_SAGE_STATE_ENABLED:"false"}])
+  assert.equal(sageRuntimeConfigured({...selected,...broken}),false);
+ await assert.rejects(fetchThroughSage(origin+"/readyz",{},env,()=>{throw Error("unexpected fetch")}),/not-selected/);
+ let calls=0;
+ await assert.rejects(fetchThroughSage(origin+"/v1/ops/events",{method:"POST",body:"{}"},selected,async()=>{calls++;throw Error("uncertain outcome");}),/uncertain outcome/);
+ assert.equal(calls,1);
 });

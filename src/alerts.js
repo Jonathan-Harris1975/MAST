@@ -1,4 +1,5 @@
 import { SERVICE_NAME } from "./jobs.js";
+import {hiveOpsAlertUrl} from "./service-origins.js";
 import {fetchThroughSage} from "./sage-egress.js";
 
 function cleanEnv(name) {
@@ -6,7 +7,7 @@ function cleanEnv(name) {
   return /^\{\{\s*secret\.[^}]+\}\}$/i.test(value) ? "" : value;
 }
 
-const webhookUrl = cleanEnv("OPS_ALERT_WEBHOOK_URL");
+const webhookUrl = process.env.HIVE_PRIVATE_MESH === "true" ? hiveOpsAlertUrl() : cleanEnv("OPS_ALERT_WEBHOOK_URL");
 const webhookToken = cleanEnv("OPS_ALERT_WEBHOOK_TOKEN");
 const timeoutMs = Math.max(1_000, Number(process.env.OPS_ALERT_TIMEOUT_MS || 8_000));
 

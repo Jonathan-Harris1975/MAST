@@ -1,6 +1,6 @@
 // SAGE is opt-in. When selected, unknown external URLs never fall back to
-// direct Internet fetch. AIMS/RAMS remain on their explicit Koyeb private mesh.
-import {aimsBaseUrl,ramsBaseUrl} from "./service-origins.js";
+// direct Internet fetch. AIMS/RAMS and selected HIVE remain on their explicit Koyeb private mesh.
+import {aimsBaseUrl,ramsBaseUrl,hiveBaseUrl,hiveHealthUrl,hiveOpsAlertUrl,DEFAULT_HIVE_BASE_URL,PRIVATE_HIVE_ORIGIN} from "./service-origins.js";
 const EDGE="https://sage.jonathan-harris.online";
 const PREFIX="/v1/egress/mast/runtime";
 const ROOT="state/mast/scheduler-state.json";
@@ -17,29 +17,70 @@ function config(env){
     env.AIMS_PRIVATE_MESH!=="true"||env.RAMS_PRIVATE_MESH!=="true") throw Error("sage-runtime-config-unverified");
   // Validate canonical native origins before any external traffic.
   aimsBaseUrl(env);ramsBaseUrl(env);
+  if(env.HIVE_PRIVATE_MESH==="true"){hiveBaseUrl(env);hiveHealthUrl(env);hiveOpsAlertUrl(env);}
   return {edge:EDGE,token:env.MAST_SAGE_RUNTIME_TOKEN};
 }
 function privateOrigin(target,env){
-  return target.origin===aimsBaseUrl(env)||target.origin===ramsBaseUrl(env);
+  return target.origin===aimsBaseUrl(env)||target.origin===ramsBaseUrl(env)||
+    env.HIVE_PRIVATE_MESH==="true"&&target.origin===hiveBaseUrl(env);
 }
 function targetRoute(url,env){
   if(url.username||url.password||url.hash||url.protocol!=="https:")throw Error("sage-egress-target-denied");
   const path=url.pathname+url.search;
   if(url.origin==="https://app.koyeb.com")return "/koyeb"+path;
-  if(url.origin==="https://liable-loreen-jonathanharris-57884580.koyeb.app")return "/hive"+path;
+  if(url.origin===DEFAULT_HIVE_BASE_URL){
+    if(env.HIVE_PRIVATE_MESH==="true")throw Error("private-hive-public-fallback-denied");
+    return "/hive"+path;
+  }
   if(url.origin==="https://hive.jonathan-harris.online"&&path==="/livez")return "/hive-ui/livez";
   throw Error("sage-egress-target-denied");
 }
-export function sageRuntimeConfigured(env=process.env){try{if(!sageRuntimeEnabled(env))return !sageStateEnabled(env);config(env);return true;}catch{return false;}}
+export function sageRuntimeConfigured(env=process.env){
+  try {
+    if(!sageRuntimeEnabled(env))return !sageStateEnabled(env)&&env.HIVE_PRIVATE_MESH!=="true";
+    if(env.HIVE_PRIVATE_MESH==="true"&&!sageStateEnabled(env))return false;
+    config(env);
+    return true;
+  }catch{return false;}
+}
 export function isSageExternal(url,env=process.env){
   if(!sageRuntimeEnabled(env))return false;
   const target=new URL(url);return !privateOrigin(target,env);
 }
+// Native HIVE mutations retain the same single-dispatch failure-window
+// policy as SAGE egress; changing the transport must not permit replay.
+export function isSingleDispatch(url,env=process.env){
+  return isSageExternal(url,env)||env.HIVE_PRIVATE_MESH==="true"&&new URL(url).origin===hiveBaseUrl(env);
+}
+const hiveReads=new Set(["/livez","/readyz","/v1/system/production-manager?force_refresh=true",
+  "/v1/runtime/readiness","/v1/system/repo-health","/v1/providers/health","/v1/system/ops-events?limit=100",
+  "/v1/environment/audit","/v1/system/repo-hygiene","/v1/vectorize/diagnostics","/v1/buckets",
+  "/v1/connectors","/v1/optimisation/stats"]);
+const hiveWrites=new Set(["/v1/system/lifecycle-reports/weekly","/v1/monthly-review/generate",
+  "/v1/repositories/refresh-all","/v1/repositories/refresh-all?missing_only=true&recover_overdue=true","/v1/ops/events"]);
+function assertNativeHive(target,method){
+  const path=target.pathname+target.search;
+  const asyncRead=/^\/v1\/(?:monthly-review\/jobs|repositories\/refresh-jobs)\/[A-Za-z0-9_-]{1,128}$/.test(path);
+  if(!(method==="GET"&&(hiveReads.has(path)||asyncRead)||method==="POST"&&hiveWrites.has(path)))
+    throw Error("private-hive-path-denied");
+}
 export async function fetchThroughSage(url,options={},env=process.env,fetchImpl=fetch){
+  const requested=new URL(url);
+  if(env.HIVE_PRIVATE_MESH==="true"){
+    const host=hiveBaseUrl(env);
+    if(requested.origin===DEFAULT_HIVE_BASE_URL)throw Error("private-hive-public-fallback-denied");
+    if(requested.origin===host){
+      if(!sageRuntimeEnabled(env)||!sageStateEnabled(env))throw Error("private-hive-sage-state-required");
+      if(requested.username||requested.password||requested.hash)throw Error("private-hive-target-denied");
+      const method=String(options.method||"GET").toUpperCase();
+      assertNativeHive(requested,method);
+      if(method==="GET"&&options.body!=null||method==="POST"&&options.body!=null&&typeof options.body!=="string")throw Error("private-hive-body-denied");
+    }
+  }else if(requested.origin===PRIVATE_HIVE_ORIGIN)throw Error("private-hive-not-selected");
   if(!sageRuntimeEnabled(env)){
     // A selected guarded HIVE migration cannot silently restore its old
     // Internet path if SAGE runtime/state configuration is removed.
-    if(env.HIVE_GUARDED_WAKE_ENABLED==="true"&&new URL(url).origin==="https://liable-loreen-jonathanharris-57884580.koyeb.app")
+    if(env.HIVE_GUARDED_WAKE_ENABLED==="true"&&requested.origin===DEFAULT_HIVE_BASE_URL)
       throw Error("guarded-hive-sage-required");
     return fetchImpl(url,options);
   }
