@@ -4,8 +4,8 @@ import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3
 import { dirname } from "node:path";
 import { setTimeout as abortableSleep } from "node:timers/promises";
 import { jobs, LOCAL_TIME_ZONE, SERVICE_NAME, USER_AGENT, koyebServiceUrl, WEBSITE_170_ONE_OFF_ID, WEBSITE_170_ONE_OFF_DATE } from "./jobs.js";
-import { aimsUrl, ramsUrl, isAimsPrivateMeshOrigin } from "./service-origins.js";
-import {fetchThroughSage,isSageExternal,sageStateEnabled,sageStateConfigured,createSageStateClient} from "./sage-egress.js";
+import { aimsUrl, ramsUrl, hiveUrl, hiveHealthUrl, isAimsPrivateMeshOrigin } from "./service-origins.js";
+import {fetchThroughSage,isSingleDispatch,sageStateEnabled,sageStateConfigured,createSageStateClient} from "./sage-egress.js";
 import { publishingRecoverySignal } from "./publishing-recovery-signal.js";
 import { sendOperationalEvent } from "./alerts.js";
 import { evaluateResponsePolicy } from "./response-policy.js";
@@ -57,8 +57,7 @@ const SERVICE_LIFECYCLE_CONFIG = {
   },
   hive: {
     serviceIdEnv: "KOYEB_SERVICE_ID_HIVE",
-    healthUrlEnv: "HIVE_HEALTH_URL",
-    healthUrlFallback: "https://liable-loreen-jonathanharris-57884580.koyeb.app/livez",
+    healthPath: "/livez",
   },
 };
 
@@ -819,6 +818,7 @@ export function serviceHealthUrl(serviceKey) {
     }
     return override || target;
   }
+  if (serviceKey === "hive") return hiveHealthUrl();
   const configured = String(process.env[config.healthUrlEnv] || "").trim();
   return configured || config.healthUrlFallback;
 }
@@ -1107,7 +1107,7 @@ async function pingServiceHealth(serviceKey) {
     const bearer=envSecret("HIVE_ADMIN_BEARER_TOKEN");
     if(!bearer||!sageStateConfigured())return {ok:false,reason:"guarded-hive-readiness-config-unverified"};
     try{
-      const response=await fetchWithTimeout("https://liable-loreen-jonathanharris-57884580.koyeb.app/readyz",{
+      const response=await fetchWithTimeout(hiveUrl("/readyz"),{
         method:"GET",headers:{authorization:"Bearer "+bearer,"user-agent":USER_AGENT},redirect:"error",
       },CONFIG.serviceHealthProbeTimeoutMs);
       return {ok:response.status===200,httpStatus:response.status};
@@ -1116,7 +1116,7 @@ async function pingServiceHealth(serviceKey) {
   const url = serviceHealthUrl(serviceKey);
   if (!url) return { ok: false, reason: "health-url-not-configured" };
   try {
-    const privateProbe = serviceKey === "rams" || (serviceKey === "aims" && process.env.AIMS_PRIVATE_MESH === "true");
+    const privateProbe = serviceKey === "rams" || (serviceKey === "aims" && process.env.AIMS_PRIVATE_MESH === "true") || (serviceKey === "hive" && process.env.HIVE_PRIVATE_MESH === "true");
     const response = await fetchWithTimeout(url, {
       method: "GET", headers: { "user-agent": USER_AGENT }, ...(privateProbe ? { redirect: "error" } : {}),
     }, CONFIG.serviceHealthProbeTimeoutMs);
@@ -1639,7 +1639,7 @@ export function retryNotBefore(response, now = Date.now()) {
 export async function fetchWithRetry(url, options, config) {
   let lastError;
 
-  const maxRetries = isSageExternal(url) && String(options.method || "GET").toUpperCase() === "POST" ? 0 : config.requestRetries;
+  const maxRetries = isSingleDispatch(url) && String(options.method || "GET").toUpperCase() === "POST" ? 0 : config.requestRetries;
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     options.signal?.throwIfAborted();
     try {
@@ -1743,6 +1743,9 @@ async function waitForConfiguredAsyncStatus(job, responseText) {
   const statusUrl = new URL(statusPath, job.url).toString();
   if (job.serviceOrigin === "aims" && process.env.AIMS_PRIVATE_MESH === "true" && new URL(statusUrl).origin !== new URL(job.url).origin) {
     throw new Error("AIMS private async status path escaped its canonical origin");
+  }
+  if (job.serviceOrigin === "hive" && process.env.HIVE_PRIVATE_MESH === "true" && new URL(statusUrl).origin !== new URL(job.url).origin) {
+    throw new Error("HIVE private async status path escaped its canonical origin");
   }
   const successStatuses = new Set(config.successStatuses || ["completed"]);
   const failureStatuses = new Set(config.failureStatuses || ["failed"]);
@@ -2266,8 +2269,8 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
     const blockedResearchWindow = job.id === "kdp-weekly-research" && !jobOk &&
       asyncJob?.result?.status === "optimisation_blocked" &&
       asyncJob?.result?.technicalFailures === 0;
-    const externalSageWrite = job.method === "POST" && isSageExternal(job.url);
-    const consumeFailureWindow = ((job.consumeFailureWindow || externalSageWrite) && !jobOk)
+    const singleDispatchWrite = job.method === "POST" && isSingleDispatch(job.url);
+    const consumeFailureWindow = ((job.consumeFailureWindow || singleDispatchWrite) && !jobOk)
       || terminalOperationFailure || terminalAsyncFailure || blockedResearchWindow;
     if (jobOk || terminalSemanticFailure || consumeFailureWindow) {
       // A semantic health failure is a completed diagnostic observation, not a transport
@@ -2339,7 +2342,7 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
     // the downstream POST has already been accepted. Honour the job's one-shot
     // failure-window policy on this exception path as well as returned HTTP
     // failures; never replay a potentially mutating KDP publish blindly.
-    if (job.consumeFailureWindow || (job.method === "POST" && isSageExternal(job.url))) {
+    if (job.consumeFailureWindow || (job.method === "POST" && isSingleDispatch(job.url))) {
       if (job.schedule?.type === "interval") {
         state.intervalLastRunAt[job.id] = finishedAt.toISOString();
       } else {

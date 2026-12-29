@@ -84,3 +84,43 @@ export function ramsUrl(path, env = process.env) {
     throw new Error("RAMS paths must be fixed root-relative paths");
   return ramsBaseUrl(env) + path;
 }
+
+// HIVE is an operator workstation, not an external dependency for MAST.
+// When selected, pin its provisioned Koyeb service identity; other HTTP
+// origins and the historical public endpoint are never fallback routes.
+export const DEFAULT_HIVE_BASE_URL = "https://liable-loreen-jonathanharris-57884580.koyeb.app";
+export const PRIVATE_HIVE_ORIGIN = "http://hive.liable-loreen.internal:8000";
+
+export function hiveBaseUrl(env = process.env) {
+  const raw = String(env.HIVE_BASE_URL || DEFAULT_HIVE_BASE_URL).trim().replace(/\/+$/, "");
+  if (env.HIVE_PRIVATE_MESH === "true") {
+    if (!env.HIVE_BASE_URL || raw !== PRIVATE_HIVE_ORIGIN)
+      throw Error("HIVE_PRIVATE_MESH requires the exact provisioned HIVE internal origin");
+    return raw;
+  }
+  return configuredOrigin("HIVE_BASE_URL", DEFAULT_HIVE_BASE_URL, env);
+}
+
+export function hiveUrl(path, env = process.env) {
+  if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//") || /[\\#]/.test(path))
+    throw Error("HIVE target path must be root-relative");
+  const origin = hiveBaseUrl(env), target = new URL(path, origin);
+  if (target.origin !== origin) throw Error("HIVE target must remain on its configured origin");
+  return target.toString();
+}
+
+export function hiveHealthUrl(env = process.env) {
+  const override = String(env.HIVE_HEALTH_URL || "").trim();
+  if (env.HIVE_PRIVATE_MESH !== "true") return override || DEFAULT_HIVE_BASE_URL + "/livez";
+  const target = hiveUrl("/livez", env);
+  if (override && override !== target) throw Error("HIVE_HEALTH_URL conflicts with HIVE_PRIVATE_MESH");
+  return target;
+}
+
+export function hiveOpsAlertUrl(env = process.env) {
+  const override = String(env.OPS_ALERT_WEBHOOK_URL || "").trim();
+  if (env.HIVE_PRIVATE_MESH !== "true") return override;
+  const target = hiveUrl("/v1/ops/events", env);
+  if (override !== target) throw Error("OPS_ALERT_WEBHOOK_URL conflicts with HIVE_PRIVATE_MESH");
+  return target;
+}

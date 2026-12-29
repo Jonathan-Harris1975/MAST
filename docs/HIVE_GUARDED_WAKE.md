@@ -36,3 +36,26 @@ standby instance, warm repeated login, exact deployment, service restart,
 duplicate/lost response recovery, and application/API security coverage.
 Do not enable this flag until that acceptance; rollback through the
 governed configuration only. No live provider calls are made by unit tests.
+
+### Co-resident private HIVE transport
+
+HIVE UI remains external via SAGE; MAST is already co-resident in the encrypted
+Koyeb native mesh. For internal MAST→HIVE calls, avoid the external SAGE→Mesh
+hairpin when its beta transport is unreliable.
+
+Select the native route only after verifying the current, authenticated application
+readiness from the serving MAST instance:
+
+- `HIVE_PRIVATE_MESH=true`
+- `HIVE_BASE_URL=http://hive.liable-loreen.internal:8000`
+- `HIVE_HEALTH_URL=http://hive.liable-loreen.internal:8000/livez`
+- `OPS_ALERT_WEBHOOK_URL=http://hive.liable-loreen.internal:8000/v1/ops/events`
+
+Keep SAGE runtime and durable state enabled. The native HIVE route admits only existing
+governance paths, exact asynchronous polls, and the existing operational event endpoint;
+all HIVE POSTs retain the single-dispatch/hold-on-uncertainty contract. Exact authenticated
+readiness and unauthenticated 401 must pass; no external HIVE fallback in selected mode.
+Provider actions and R2 remain through SAGE; no production goes through HIVE. Preserve
+the existing public HIVE UI and origin until independent UI/edge and security testing is
+complete. This enables neither automatic HIVE pause nor the incomplete durable drain.
+Rollback all four configuration entries together if the native verification fails.
