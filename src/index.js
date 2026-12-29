@@ -5,7 +5,6 @@ import { aimsBaseUrl } from "./service-origins.js";
 import http from "node:http";
 import { jobs, SERVICE_NAME } from "./jobs.js";
 import { validateJobRegistry } from "./schedule-validation.js";
-import { sendOperationalEvent } from "./alerts.js";
 import {
   booleanEnv,
   findJob,
@@ -20,6 +19,7 @@ import {
   requestServiceResume,
   runDueJobs,
   runJob,
+  sendOperationalEvent,
   stateBackendStatus,
 } from "./scheduler.js";
 
