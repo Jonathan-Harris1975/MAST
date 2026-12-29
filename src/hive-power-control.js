@@ -133,7 +133,8 @@ async function readProvider(io) {
 // afterwards only the matching token plus independently proven new release,
 // boot and instance may reopen the durable gate.
 export function hiveRolloutSelection(env=process.env){
-  const selected=env.HIVE_POWER_ROLLOUT_ENABLED==="true" ||
+  const flag=env.HIVE_POWER_ROLLOUT_ENABLED;
+  const selected=Boolean(flag&&flag!=="false") ||
     Boolean(env.HIVE_POWER_ROLLOUT_ID||env.HIVE_POWER_ROLLOUT_PHASE);
   if(!selected)return null;
   return {enabled:env.HIVE_POWER_ROLLOUT_ENABLED==="true",id:env.HIVE_POWER_ROLLOUT_ID,

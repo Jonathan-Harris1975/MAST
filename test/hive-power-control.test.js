@@ -202,9 +202,11 @@ const nextProvider=(instance=newInstanceId)=>({
 test("owner rollout requires exact explicit phase/token and leaves ordinary idle power disabled",async()=>{
  assert.equal(hiveRolloutSelection({}),null);
  assert.equal(hiveRolloutSelection({HIVE_POWER_ROLLOUT_ENABLED:"false"}),null);
+ assert.notEqual(hiveRolloutSelection({HIVE_POWER_ROLLOUT_ENABLED:"typo"}),null);
  assert.deepEqual(hiveRolloutSelection({HIVE_POWER_ROLLOUT_ENABLED:"true",HIVE_POWER_ROLLOUT_ID:rolloutId,
    HIVE_POWER_ROLLOUT_PHASE:"prepare"}),roll("prepare"));
- for(const selection of [{enabled:false,id:rolloutId,phase:"prepare"},roll("automatic"),{...roll("prepare"),id:"invalid"}]){
+ for(const selection of [hiveRolloutSelection({HIVE_POWER_ROLLOUT_ENABLED:"typo"}),
+   {enabled:false,id:rolloutId,phase:"prepare"},roll("automatic"),{...roll("prepare"),id:"invalid"}]){
    const f=fixture();
    assert.equal((await advanceHivePower(f.io,{rollout:selection,pause:true,observation:matured(prior)})).state,"blocked");
    assert.equal(f.actions.length,0);

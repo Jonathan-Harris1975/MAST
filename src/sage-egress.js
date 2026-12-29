@@ -1,5 +1,6 @@
 // SAGE is opt-in. When selected, unknown external URLs never fall back to
 // direct Internet fetch. AIMS/RAMS and selected HIVE remain on their explicit Koyeb private mesh.
+import {hiveRolloutSelection} from "./hive-power-control.js";
 import {aimsBaseUrl,ramsBaseUrl,hiveBaseUrl,hiveHealthUrl,hiveOpsAlertUrl,DEFAULT_HIVE_BASE_URL,PRIVATE_HIVE_ORIGIN} from "./service-origins.js";
 const EDGE="https://sage.jonathan-harris.online";
 const PREFIX="/v1/egress/mast/runtime";
@@ -67,8 +68,7 @@ function assertNativeHive(target,method,env){
 }
 export async function fetchThroughSage(url,options={},env=process.env,fetchImpl=fetch){
   const requested=new URL(url);
-  if((env.HIVE_POWER_CUSTODY_ENABLED==="true"||env.HIVE_POWER_ROLLOUT_ENABLED==="true"||
-    Boolean(env.HIVE_POWER_ROLLOUT_ID||env.HIVE_POWER_ROLLOUT_PHASE))&&requested.origin==="https://app.koyeb.com"&&
+  if((env.HIVE_POWER_CUSTODY_ENABLED==="true"||hiveRolloutSelection(env)!==null)&&requested.origin==="https://app.koyeb.com"&&
     UUID.test(env.KOYEB_SERVICE_ID_HIVE||"")&&[
       "/v1/services/"+env.KOYEB_SERVICE_ID_HIVE+"/pause",
       "/v1/services/"+env.KOYEB_SERVICE_ID_HIVE+"/resume",
@@ -150,7 +150,7 @@ export async function hivePowerControlRequest(action,body=null,env=process.env,f
     !/^[0-9a-f]{32}$/.test(env.HIVE_POWER_ROLLOUT_ID||"")||env.HIVE_POWER_ROLLOUT_PHASE!==action.split("-")[0]||
     body?.drainToken!==env.HIVE_POWER_ROLLOUT_ID))throw Error("hive-rollout-owner-intent-unverified");
   const readOnly=action==="status"||action==="release";
-  if((env.HIVE_POWER_ROLLOUT_ENABLED==="true"||Boolean(env.HIVE_POWER_ROLLOUT_ID||env.HIVE_POWER_ROLLOUT_PHASE))
+  if(hiveRolloutSelection(env)!==null
     &&!readOnly&&!rollout)throw Error("hive-rollout-regular-power-denied");
   if(action==="release"&&env.HIVE_POWER_RELEASE_PROOF_ENABLED!=="true")
     throw Error("hive-power-release-proof-not-selected");

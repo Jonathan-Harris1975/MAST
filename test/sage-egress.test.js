@@ -174,7 +174,10 @@ test("rollout adapter permits only the explicit owner phase, exact token and fix
    await assert.rejects(hivePowerControlRequest("resume",body,current,fake),/regular-power-denied/);
  }
  await assert.rejects(hivePowerControlRequest("commit-rollout",payload,{...selected,HIVE_POWER_ROLLOUT_PHASE:"prepare"},fake),/intent-unverified/);
+ const invalid={...selected,HIVE_POWER_ROLLOUT_ENABLED:"typo",HIVE_POWER_ROLLOUT_ID:"",HIVE_POWER_ROLLOUT_PHASE:""};
+ await assert.rejects(hivePowerControlRequest("pause",payload,invalid,fake),/regular-power-denied/);
  assert.equal(actual.length,4);
  const old="https://app.koyeb.com/v1/services/"+selected.KOYEB_SERVICE_ID_HIVE+"/resume";
  await assert.rejects(fetchThroughSage(old,{method:"POST"},{...selected,HIVE_POWER_CUSTODY_ENABLED:"false"},fake),/legacy-mutation-denied/);
+ await assert.rejects(fetchThroughSage(old,{method:"POST"},{...invalid,HIVE_POWER_CUSTODY_ENABLED:"false"},fake),/legacy-mutation-denied/);
 });
