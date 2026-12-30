@@ -95,6 +95,13 @@ export function hiveScheduleHold({catalogue,activeJobIds,state,at,isDue}) {
 
 // Process-local observation intentionally resets after MAST restart. The
 // authority remains the D1 revision, advanced for every session/work change.
+// Warm custody adoption and release rollout must not automatically select
+// provider idle pause. Only a separate explicit owner selection may allow it.
+export function hiveIdlePauseEnabled(env=process.env){
+  return env.HIVE_POWER_IDLE_PAUSE_ENABLED==="true" &&
+    env.HIVE_POWER_CUSTODY_ENABLED==="true" && env.HIVE_POWER_RELEASE_PROOF_ENABLED==="true";
+}
+
 export function hiveIdleObservation(previous,gate,now,hold) {
   if (hold || !validHivePowerGate(gate) || gate.state!=="admitting" || !zero(gate)
     || !Number.isFinite(now)) return {observation:null,eligible:false};

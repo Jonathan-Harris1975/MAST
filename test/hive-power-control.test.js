@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { advanceHivePower, hiveIdleObservation, HIVE_IDLE_COOLDOWN_MS, hiveScheduleHold,
-  unresolvedHiveWake, verifyHiveRelease, validHivePowerGate, hiveRolloutSelection } from "../src/hive-power-control.js";
+  unresolvedHiveWake, verifyHiveRelease, validHivePowerGate, hiveRolloutSelection, hiveIdlePauseEnabled } from "../src/hive-power-control.js";
 
 const uuid=n=>String(n).repeat(8)+"-"+String(n).repeat(4)+"-"+String(n).repeat(4)+"-"+String(n).repeat(4)+"-"+String(n).repeat(12);
 const serviceId=uuid(1),deploymentId=uuid(2),instanceId=uuid(3),newInstanceId=uuid(4);
@@ -88,6 +88,24 @@ test("same zero gate revision must be observed for full cooldown; any mutation o
   assert.equal(hiveIdleObservation(initial.observation,gate,at+HIVE_IDLE_COOLDOWN_MS,false).eligible,false);
  assert.equal(hiveIdleObservation(initial.observation,prior,at+HIVE_IDLE_COOLDOWN_MS,true).observation,null);
 });
+test("warm adoption remains admitting after the idle cooldown until explicit pause selection",async()=>{
+ const env={HIVE_POWER_CUSTODY_ENABLED:"true",HIVE_POWER_RELEASE_PROOF_ENABLED:"true"};
+ const f=fixture({gate:observing});
+ assert.equal(hiveIdlePauseEnabled(env),false);
+ assert.equal((await advanceHivePower(f.io,{adopt:true,pause:hiveIdlePauseEnabled(env)})).state,"healthy");
+ for(const flag of [undefined,"false","TRUE","1"," true "]){
+  const selected={...env,HIVE_POWER_IDLE_PAUSE_ENABLED:flag};
+  assert.equal(hiveIdlePauseEnabled(selected),false);
+  f.setTime(at+10*HIVE_IDLE_COOLDOWN_MS);
+  const result=await advanceHivePower(f.io,{adopt:true,pause:hiveIdlePauseEnabled(selected),observation:matured(f.gate)});
+  assert.equal(result.state,"healthy");assert.equal(result.observation,null);
+ }
+ assert.equal(f.gate.state,"admitting");assert.deepEqual(f.actions.map(a=>a.action),["adopt"]);
+ assert.equal(hiveIdlePauseEnabled({...env,HIVE_POWER_IDLE_PAUSE_ENABLED:"true",HIVE_POWER_RELEASE_PROOF_ENABLED:"false"}),false);
+ assert.equal(hiveIdlePauseEnabled({...env,HIVE_POWER_IDLE_PAUSE_ENABLED:"true",HIVE_POWER_CUSTODY_ENABLED:"false"}),false);
+ assert.equal(hiveIdlePauseEnabled({...env,HIVE_POWER_IDLE_PAUSE_ENABLED:"true"}),true);
+});
+
 test("idle freeze, one-shot pause, actual PAUSED, wake, new boot reopen only",async()=>{
  const f=fixture();
  const initial=await advanceHivePower(f.io,{pause:true});assert.equal(initial.state,"healthy");

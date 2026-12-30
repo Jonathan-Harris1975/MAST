@@ -15,6 +15,12 @@ inactivity, operational alert custody, and read-only provider configuration proo
 - `HIVE_POWER_CUSTODY_ENABLED=true` and existing `HIVE_GUARDED_WAKE_ENABLED=true`,
   native HIVE private mesh, SAGE runtime/state and the exact existing MAST owner.
   All new flags default off. Do not switch if any prerequisite is absent.
+- `HIVE_POWER_IDLE_PAUSE_ENABLED=true` separately opts into the automatic idle
+  freeze and pause cycle. Missing, false or malformed means no new idle freeze,
+  even after the cooldown. Keep this off during warm adoption, guarded rollouts
+  and until explicit cold-power acceptance; existing one-shot reconciliation
+  and deliberate rollout gates are unchanged. Do not enable provider writes
+  merely to observe adoption.
 - `HIVE_POWER_ADOPTION_VERIFIED=true` is an explicit governed initialization
   authorization, not proof that missing data means idle. Adoption only occurs
   from SAGE's existing observing gate, with zero admitted work/sessions and no
