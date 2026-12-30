@@ -97,14 +97,33 @@ export function ramsUrl(path, env = process.env) {
 // origins and the historical public endpoint are never fallback routes.
 export const DEFAULT_HIVE_BASE_URL = "https://liable-loreen-jonathanharris-57884580.koyeb.app";
 export const PRIVATE_HIVE_ORIGIN = "http://hive.liable-loreen.internal:8000";
+export const PRIVATE_HIVE_REPLACEMENT_ORIGIN = "http://hive-private.liable-loreen.internal:8000";
+const hiveServiceIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+
+export function isProvisionedHivePrivateOrigin(origin) {
+  return origin === PRIVATE_HIVE_ORIGIN || origin === PRIVATE_HIVE_REPLACEMENT_ORIGIN;
+}
 
 export function hiveBaseUrl(env = process.env) {
   const raw = String(env.HIVE_BASE_URL || DEFAULT_HIVE_BASE_URL).trim().replace(/\/+$/, "");
+  const selection = env.HIVE_PRIVATE_ROUTE || "original";
+  if (!["original", "replacement"].includes(selection))
+    throw Error("HIVE private route selection is invalid");
+  // The fixed alternate is available only by explicit selection with the
+  // matching provisioned service identity and guarded custody. Never let a
+  // hostname change alone select a different provider or an Internet origin.
+  if (selection === "replacement" && (env.HIVE_PRIVATE_MESH !== "true" ||
+      env.HIVE_GUARDED_WAKE_ENABLED !== "true" || env.HIVE_POWER_CUSTODY_ENABLED !== "true" ||
+      !hiveServiceIdPattern.test(env.HIVE_PRIVATE_REPLACEMENT_SERVICE_ID || "") ||
+      env.HIVE_PRIVATE_REPLACEMENT_SERVICE_ID !== env.KOYEB_SERVICE_ID_HIVE))
+    throw Error("HIVE private replacement identity is unverified");
   if (env.HIVE_PRIVATE_MESH === "true") {
-    if (!env.HIVE_BASE_URL || raw !== PRIVATE_HIVE_ORIGIN)
+    const selectedOrigin = selection === "replacement" ? PRIVATE_HIVE_REPLACEMENT_ORIGIN : PRIVATE_HIVE_ORIGIN;
+    if (!env.HIVE_BASE_URL || raw !== selectedOrigin)
       throw Error("HIVE_PRIVATE_MESH requires the exact provisioned HIVE internal origin");
     return raw;
   }
+  if (isProvisionedHivePrivateOrigin(raw)) throw Error("HIVE private origin is not selected");
   return configuredOrigin("HIVE_BASE_URL", DEFAULT_HIVE_BASE_URL, env);
 }
 
