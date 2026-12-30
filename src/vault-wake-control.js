@@ -92,12 +92,18 @@ async function advanceService(role,request,io,prerequisite=async()=>true){
   await io.assertCurrent(request);await io.assertOwner();
   const prior=await io.readIntent(role);
   if(prior&&(!prior.etag||!validIntent(prior.value,role,id)))throw Error("vault-intent-unverified");
+  if(io.immutableRelease===true&&typeof io.verifyRelease!=="function")return {state:"unknown",reason:"vault-provider-unverified"};
+  const releaseVerified=async(identity,claim=null)=>{
+    if(io.immutableRelease!==true)return claim===null||claim.deploymentId===identity.deploymentId;
+    if(claim&&claim.requestId!==request.requestId)return false;
+    return await io.verifyRelease(role,request,identity,claim)===true;
+  };
   let state=providerObserved(await io.provider(role),role,id);
   if(state.state==="healthy"){
     if(prior?.value.phase==="resume_claimed"){
-      if(prior.value.deploymentId!==state.identity.deploymentId)return {state:"unknown",reason:"vault-provider-epoch-changed"};
+      if(!await releaseVerified(state.identity,prior.value))return {state:"unknown",reason:"vault-provider-epoch-changed"};
       await io.writeIntent(role,{...prior.value,phase:"resume_observed"},condition(prior));
-    }
+    }else if(!await releaseVerified(state.identity))return {state:"unknown",reason:"vault-provider-unverified"};
   }else{
     if(state.state!=="paused")return stateFor(state);
     if(prior&&(prior.value.phase==="resume_claimed"||
@@ -120,9 +126,9 @@ async function advanceService(role,request,io,prerequisite=async()=>true){
     // Provider acceptance alone is not even proof of starting.
     state=providerObserved(await io.provider(role),role,id);
     if(state.state!=="healthy")return stateFor(state);
-    if(state.identity.deploymentId!==intent.deploymentId)return {state:"unknown",reason:"vault-provider-epoch-changed"};
     const latest=await io.readIntent(role);
     if(!latest?.etag||!validIntent(latest.value,role,id)||!same(latest.value,intent))throw Error("vault-intent-changed");
+    if(!await releaseVerified(state.identity,intent))return {state:"unknown",reason:"vault-provider-epoch-changed"};
     await io.writeIntent(role,{...intent,phase:"resume_observed"},condition(latest));
   }
   const local=localRecord(await io.local(role),role);
