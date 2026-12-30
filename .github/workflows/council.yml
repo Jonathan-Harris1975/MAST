@@ -223,8 +223,10 @@ jobs:
       - name: Alert central operations about Council failure
         if: always() && (steps.gate.outputs.status != 'gate_passed' || steps.persist.outcome != 'success' || (steps.dispatch.outcome != 'success' && steps.dispatch.outcome != 'skipped'))
         env:
-          OPS_ALERT_WEBHOOK_URL: ${{ vars.OPS_ALERT_WEBHOOK_URL || secrets.OPS_ALERT_WEBHOOK_URL || 'https://liable-loreen-jonathanharris-57884580.koyeb.app/v1/ops/events' }}
-          OPS_ALERT_WEBHOOK_TOKEN: ${{ secrets.OPS_ALERT_WEBHOOK_TOKEN || secrets.OPS_EVENT_INGEST_TOKEN }}
+          OPS_EVENT_GITHUB_SAGE_ENABLED: ${{ vars.OPS_EVENT_GITHUB_SAGE_ENABLED || 'false' }}
+          OPS_EVENT_GITHUB_TOKEN: ${{ vars.OPS_EVENT_GITHUB_SAGE_ENABLED == 'true' && secrets.OPS_EVENT_GITHUB_TOKEN || '' }}
+          OPS_ALERT_WEBHOOK_URL: ${{ vars.OPS_EVENT_GITHUB_SAGE_ENABLED != 'true' && (vars.OPS_ALERT_WEBHOOK_URL || secrets.OPS_ALERT_WEBHOOK_URL || 'https://liable-loreen-jonathanharris-57884580.koyeb.app/v1/ops/events') || '' }}
+          OPS_ALERT_WEBHOOK_TOKEN: ${{ vars.OPS_EVENT_GITHUB_SAGE_ENABLED != 'true' && (secrets.OPS_ALERT_WEBHOOK_TOKEN || secrets.OPS_EVENT_INGEST_TOKEN) || '' }}
           GATE_STATUS: ${{ steps.gate.outputs.status || 'evidence_not_produced' }}
           DELIVERY_STATUS: ${{ steps.dispatch.outputs.status || 'not_attempted' }}
         run: |

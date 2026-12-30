@@ -7,7 +7,8 @@ import { jobs, LOCAL_TIME_ZONE, SERVICE_NAME, USER_AGENT, koyebServiceUrl, WEBSI
 import { aimsUrl, ramsUrl, hiveUrl, hiveHealthUrl, isAimsPrivateMeshOrigin } from "./service-origins.js";
 import {fetchThroughSage,isSingleDispatch,sageStateEnabled,sageStateConfigured,createSageStateClient,hivePowerControlRequest} from "./sage-egress.js";
 import { publishingRecoverySignal } from "./publishing-recovery-signal.js";
-import { sendOperationalEvent } from "./alerts.js";
+import { sendOperationalEvent as sendLegacyOperationalEvent } from "./alerts.js";
+import { createOpsEventCustody, sageOpsEventsEnabled } from "./ops-event-custody.js";
 import { evaluateResponsePolicy } from "./response-policy.js";
 import { advanceRamsPower } from "./rams-power-control.js";
 import { createPowerLedger, soleHealthyInstance, freshWakeRequest, wakeRequestTime } from "./rams-power-ledger.js";
@@ -605,6 +606,7 @@ function hydrateState(existing) {
     lastRunKeys: existing?.lastRunKeys || {},
     completedMonthlyAudits: existing?.completedMonthlyAudits || {},
     monthlyAuditNotices: existing?.monthlyAuditNotices || {},
+    opsEventCustody: Array.isArray(existing?.opsEventCustody) ? existing.opsEventCustody : [],
     intervalLastRunAt: existing?.intervalLastRunAt || {},
     recentResults: Array.isArray(existing?.recentResults) ? existing.recentResults : [],
     failureStreaks: existing?.failureStreaks || {},
@@ -768,6 +770,19 @@ export async function saveState() {
   // poison the queue and stop later safe durability attempts.
   stateSaveQueue = committed.catch(() => {});
   return committed;
+}
+
+const opsEventCustody = createOpsEventCustody({
+  getRows: () => state.opsEventCustody || [],
+  setRows: rows => { state.opsEventCustody = rows; },
+  save: saveState,
+});
+export async function sendOperationalEvent(event) {
+  if (!sageOpsEventsEnabled()) return sendLegacyOperationalEvent(event);
+  try {
+    await loadState();
+    return await opsEventCustody.send(event, process.env.APP_ENV || process.env.NODE_ENV || "production");
+  } catch { return { ok: false, reason: "custody-unavailable" }; }
 }
 
 function sleep(ms) {
@@ -2105,6 +2120,7 @@ async function emitJobFailureAlert(job, result) {
   try {
     const delivery = await sendOperationalEvent(publishingRecoverySignal(job, result) || {
       event_id: `mast:${job.id}:${result.runKey || "unknown"}:failed`,
+      ...(sageOpsEventsEnabled() ? { occurred_at: result.finishedAt } : {}),
       severity: monthlyOrAudit ? "critical" : "error",
       event_type: "scheduled_job_failure",
       title: `MAST job ${job.id} failed`,
@@ -2715,6 +2731,11 @@ export async function runDueJobs({ at = new Date(), trigger = "scheduled-tick" }
   // deployed release instead of inferring from repository main.
   state.revision = resolveDeployedRevision();
   state.operator = await loadOperatorControl();
+  // Retry one previously retained delivery on the existing tick without
+  // holding production work or creating a new scheduled job.
+  if (sageOpsEventsEnabled() && !state.operator.maintenanceMode) {
+    void opsEventCustody.retryOne().catch(() => {});
+  }
 
   // Refresh the guarded ledger independently of older whole-snapshot writers.
   // Inability to establish provider ownership may block RAMS power actions,
@@ -3074,6 +3095,12 @@ export async function getStatus() {
       lastRunKeys: state.lastRunKeys,
       completedMonthlyAudits: state.completedMonthlyAudits,
       monthlyAuditNotices: state.monthlyAuditNotices,
+      opsEventCustody: {
+        enabled: sageOpsEventsEnabled(),
+        pending: (state.opsEventCustody || []).filter(row => row.outcome === "pending").length,
+        held: (state.opsEventCustody || []).filter(row => row.outcome === "held").length,
+        delivered: (state.opsEventCustody || []).filter(row => row.outcome === "delivered").length,
+      },
       intervalLastRunAt: state.intervalLastRunAt,
       recentResults: state.recentResults,
       failureStreaks: state.failureStreaks,
