@@ -233,6 +233,32 @@ export function createVaultIdleIO({env=process.env,bucket,stateKey,stateFetch=fe
   else need(keys(body,["boot_id","intent_id"])&&match(body.boot_id,HEX)&&match(body.intent_id,HEX),"vault-idle-local-body-denied");
   return call(privateFetch,privateOrigin[role],"/admin/lifecycle"+(action==="status"?"":"/"+action),localTokens[role],action==="status"?"GET":"POST",body);
  };
+ const verifySignedDrain=async(role,plan)=>{
+  roleCheck(role);
+  const x=plan?.identities?.[role],attempt=plan?.attemptId;
+  need(x?.serviceId===ids[role]&&match(x.bootId,HEX)&&match(x.epochId,HEX)&&int(x.initialRevision)&&match(attempt,HEX),
+   "vault-drain-proof-plan-unverified");
+  const gate=await custodyRecord(role,"/status");
+  need(gate?.schema==="vault-durable-work/v1"&&gate.role===role&&gate.bootId===x.bootId&&gate.epochId===x.epochId&&
+   gate.revision===x.initialRevision+1&&gate.gateState==="frozen"&&gate.freezeAttemptId===attempt&&gate.active===0&&gate.durablyDrained===true&&
+   gate.provider_pause_safe===false&&fresh(gate.observedAt,now()),"vault-drain-proof-gate-unverified");
+  const signed=await boundedJson(await call(privateFetch,privateOrigin[role],"/admin/lifecycle/boot-custody-proof/"+attempt,localTokens[role]));
+  need(keys(signed,["version","role","requestId","bootId","localIntentId","phase","admission","configured","active","observedAt","proof"])&&
+   signed.version===1&&signed.role===role&&signed.requestId===attempt&&signed.bootId===x.bootId&&signed.localIntentId===attempt&&
+   signed.phase==="drain"&&signed.admission==="closed"&&signed.configured===true&&signed.active===0&&fresh(signed.observedAt,now())&&
+   match(signed.proof,HASH),"vault-signed-drain-proof-unverified");
+  // Evidence only, not provider delivery. SAGE must independently verify
+  // HMAC, exact common demand/plan/frozen gate and current all-work history.
+  const r=await boundedJson(await idle("/roles/"+role+"/drain-proof/"+attempt,"POST",signed));
+  const proofHash=createHash("sha256").update(canonical(signed),"utf8").digest("hex");
+  need(keys(r,["version","role","attemptId","bootId","epochId","gateRevision","observedAt","proofHash"])&&r.version===1&&r.role===role&&
+   r.attemptId===attempt&&r.bootId===x.bootId&&r.epochId===x.epochId&&r.gateRevision===x.initialRevision+1&&
+   r.observedAt===signed.observedAt&&r.proofHash===proofHash&&fresh(r.observedAt,now()),"vault-drain-proof-receipt-unverified");
+ };
+ const verifyPauseDrains=async(role,plan)=>{
+  await verifySignedDrain(role,plan);
+  if(role==="vault-crypto")await verifySignedDrain("vault-transport",plan);
+ };
  const claimPath=(role,id,action="")=>{
   roleCheck(role);need(match(id,HEX)&&["","/dispatch","/observe"].includes(action),"vault-idle-claim-path-denied");
   return "/roles/"+role+"/claims/"+id+action;
@@ -359,6 +385,7 @@ export function createVaultIdleIO({env=process.env,bucket,stateKey,stateFetch=fe
    need(plan?.value?.attemptId===data.attemptId&&plan.value.phase===phase&&plan.value.initialDemandRevision===data.demandRevision&&
     same(plan.value.identities?.[role],data.identity)&&data.gateRevision===data.identity.initialRevision+1,"vault-idle-claim-plan-mismatch");
    const d=await readDemand();need(d.revision===data.demandRevision&&!d.activeOwnerDemand&&!d.unresolvedOwnerDemand,"vault-idle-claim-demand-changed");
+   await verifyPauseDrains(role,plan.value);
    return boundedJson(await idle(claimPath(role,data.attemptId),"POST",{version:1,role,attemptId:data.attemptId,demandRevision:data.demandRevision,planEtag:plan.etag}));
   },
   readPauseClaim:(role,id)=>idleRecord(claimPath(role,id),{missing:true}),
@@ -366,6 +393,8 @@ export function createVaultIdleIO({env=process.env,bucket,stateKey,stateFetch=fe
    await assertOwner();need(claim?.role===role&&match(claim.attemptId,HEX)&&match(claim.claimId,HEX)&&match(claim.demandRevision,HASH),"vault-idle-dispatch-invalid");
    const saved=await idleRecord(claimPath(role,claim.attemptId)),d=await readDemand();
    need(same(saved,claim)&&d.revision===claim.demandRevision&&!d.activeOwnerDemand&&!d.unresolvedOwnerDemand,"vault-idle-dispatch-evidence-changed");
+   const plan=await readPlan();need(plan?.value?.attemptId===claim.attemptId&&plan.value.initialDemandRevision===claim.demandRevision,
+    "vault-idle-dispatch-plan-changed");await verifyPauseDrains(role,plan.value);
    // The SAGE receiver must atomically consume one-use delivery conditional
    // on the COMMON demand revision, all frozen work and exact release proof.
    // This adapter sends only the exact claimId, never a provider token/URL.

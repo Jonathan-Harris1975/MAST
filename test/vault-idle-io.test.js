@@ -30,7 +30,8 @@ function fixture(){
  const demand={version:1,observedAt:at(),revision:hash(4),activeOwnerDemand:false,unresolvedOwnerDemand:false,idleSince:at(-360000),complete:true};
  function evidenceHash(){return createHash("sha256").update(JSON.stringify({version:1,activeEtag:r2.get(vaultWakeKeys.active)?.etag??null,
   requestEtag:r2.get(vaultWakeKeys.request(wake))?.etag??null,receiptEtag:r2.get(vaultWakeKeys.receipt(wake))?.etag??null,grantRevision:grant.revision})).digest("hex");}
- const plan={attemptId:attempt,initialDemandRevision:demand.revision,phase:"crypto-pause-claimed",identities:{[role]:{...identity(role),initialRevision:2}}};
+ const plan={attemptId:attempt,initialDemandRevision:demand.revision,phase:"crypto-pause-claimed",
+  identities:Object.fromEntries(roles.map((r,i)=>[r,{...identity(r),initialRevision:2,epochId:id(i+3)}]))};
  for(const [i,r] of roles.entries()){
   const x=identity(r),service={id:x.serviceId,app_id:uuid(i+1),name:"hive-"+r,status:"HEALTHY",version:"fixture",
    updated_at:at(-500000).replace(".000Z",".123456Z"),latest_deployment_id:x.deploymentId,active_deployment_id:x.deploymentId,paused_at:null,
@@ -73,8 +74,8 @@ function fixture(){
   const r=roles.find(r=>url.startsWith("http://hive-"+r+".hive-vault.internal:8000/admin/lifecycle"));assert.ok(r);
   assert.equal(o.headers.authorization,"Bearer "+(r===role?env.MAST_VAULT_CRYPTO_LIFECYCLE_TOKEN:env.MAST_VAULT_TRANSPORT_LIFECYCLE_TOKEN));
   if(url.includes("/boot-custody-proof/")){
-   assert.equal(o.method,"GET");return resp({version:1,role:r,requestId:url.split("/").at(-1),bootId:locals[r].boot_id,localIntentId:null,phase:"boot_closed",
-    admission:"closed",configured:true,active:0,observedAt:at(),proof:hash(6),...faults.signedOverride});
+   assert.equal(o.method,"GET");return resp({version:1,role:r,requestId:url.split("/").at(-1),bootId:locals[r].boot_id,localIntentId:locals[r].intent_id,phase:locals[r].phase,
+    admission:locals[r].admission,configured:true,active:locals[r].active,observedAt:at(),proof:hash(6),...faults.signedOverride});
   }
   if(o.method==="POST"){const v=readBody(o);assert.deepEqual(Object.keys(v),["boot_id","intent_id"]);locals[r].intent_id=v.intent_id;}
   return resp(locals[r]);};
@@ -97,6 +98,12 @@ function fixture(){
    if(o.method==="PUT"){assert.ok(o.headers["if-match"]||o.headers["if-none-match"]);return resp({},{"x-sage-state-result":"written",etag:planTag});}
   }
   const r=roles.find(r=>p.includes("/roles/"+r+"/"));
+  if(p.includes("/drain-proof/")){
+   assert.equal(o.method,"POST");const signed=readBody(o),g=gates[r];
+   const canonical=JSON.stringify(Object.fromEntries(Object.entries(signed).sort(([a],[b])=>a.localeCompare(b))));
+   return resp({version:1,role:r,attemptId:attempt,bootId:signed.bootId,epochId:g.epochId,gateRevision:g.revision,
+    observedAt:signed.observedAt,proofHash:faults.badDrainReceipt?hash(7):createHash("sha256").update(canonical).digest("hex")});
+  }
   if(p.includes("/adopt/")){
    if(p.endsWith("/challenge")){
     const issued=!challenges.has(r);challenges.add(r);return resp({version:1,role:r,requestId:wake,nonce:id(8),observedAt:at(),issued});
@@ -187,17 +194,19 @@ test("exact dedicated custody freeze/thaw and fixed private local drain/open, no
  await assert.rejects(f.io.freezeRole("hive",expected,attempt),/role-invalid/);
  assert.ok(f.trace.filter(x=>x[0]==="provider").every(x=>x[2]==="GET"));
 });
+function readyDrain(f){for(const r of roles){Object.assign(f.gates[r],{revision:3,gateState:"frozen",freezeAttemptId:attempt,durablyDrained:true});
+ Object.assign(f.locals[r],{phase:"drain",admission:"closed",intent_id:attempt,locally_drained:true});}return f;}
 test("pause claim and dispatch are dedicated metadata-only routes; changed common demand prevents dispatch",async()=>{
- const f=fixture(),data={attemptId:attempt,identity:f.plan.identities[role],gateRevision:3,demandRevision:f.demand.revision};
+ const f=readyDrain(fixture()),data={attemptId:attempt,identity:f.plan.identities[role],gateRevision:3,demandRevision:f.demand.revision};
  const c=await f.io.claimPause(role,data);assert.equal(c.created,true);
  assert.equal((await f.io.dispatchPause(role,c.receipt)).ok,true);
  f.demand.revision=hash(8);await assert.rejects(f.io.dispatchPause(role,c.receipt),/dispatch-evidence-changed/);
- const posts=f.trace.filter(x=>x[0]==="idle"&&x[2]==="POST");assert.equal(posts.length,2);
+ const posts=f.trace.filter(x=>x[0]==="idle"&&x[2]==="POST"&&x[1].includes("/claims/"));assert.equal(posts.length,2);
  assert.deepEqual(posts[1][3],{claimId:c.receipt.claimId});
  for(const row of posts)assert.ok(!JSON.stringify(row).includes(env.KOYEB_TOKEN));
 });
 test("pause observation requires immutable delivery and uses only metadata reconciling explicit missing",async()=>{
- const f=fixture(),data={attemptId:attempt,identity:f.plan.identities[role],gateRevision:3,demandRevision:f.demand.revision};
+ const f=readyDrain(fixture()),data={attemptId:attempt,identity:f.plan.identities[role],gateRevision:3,demandRevision:f.demand.revision};
  const c=await f.io.claimPause(role,data);f.faults.noDelivery=true;
  await assert.rejects(f.io.observePause(role,c.receipt),/delivery-unverified/);
  f.faults.noDelivery=false;f.missingObserve();await f.io.observePause(role,c.receipt);await f.io.observePause(role,c.receipt);
@@ -248,4 +257,15 @@ test("uncertain adoption never repeats POST, only exact receipt reconciliation",
  const g=fixture(),other=cold(g);g.faults.adoptLostBefore=true;await assert.rejects(g.io.adoptBoot(role,other,identity(role),g.locals[role]),/lost before/);
  await assert.rejects(g.io.adoptBoot(role,other,identity(role),g.locals[role]),/challenge-held/);
  for(const x of [f,g])assert.equal(x.trace.filter(y=>y[0]==="idle"&&y[2]==="POST").length,1);
+});
+
+test("both role signed drain proofs precede crypto claim and dispatch; bad immutable evidence cannot dispatch",async()=>{
+ const f=readyDrain(fixture()),data={attemptId:attempt,identity:f.plan.identities[role],gateRevision:3,demandRevision:f.demand.revision};
+ const c=await f.io.claimPause(role,data),before=f.trace.filter(x=>x[0]==="idle"&&x[2]==="POST");
+ assert.equal(before.filter(x=>x[1].includes("/drain-proof/")).length,2);assert.ok(before.at(-1)[1].includes("/claims/"));
+ f.faults.badDrainReceipt=true;await assert.rejects(f.io.dispatchPause(role,c.receipt),/drain-proof-receipt-unverified/);
+ assert.ok(!f.trace.some(x=>x[0]==="idle"&&x[1].endsWith("/dispatch")&&x[2]==="POST"));
+ const g=readyDrain(fixture());g.faults.signedOverride={phase:"boot_closed"};
+ await assert.rejects(g.io.claimPause(role,data),/signed-drain-proof-unverified/);
+ assert.ok(!g.trace.some(x=>x[0]==="idle"&&x[1].includes("/claims/")&&x[2]==="POST"));
 });
