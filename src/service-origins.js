@@ -98,7 +98,7 @@ export function ramsUrl(path, env = process.env) {
 export const DEFAULT_HIVE_BASE_URL = "https://liable-loreen-jonathanharris-57884580.koyeb.app";
 export const PRIVATE_HIVE_ORIGIN = "http://hive.liable-loreen.internal:8000";
 export const PRIVATE_HIVE_REPLACEMENT_ORIGIN = "http://hive-private.liable-loreen.internal:8000";
-const hiveServiceIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+export const hiveServiceIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 
 export function isProvisionedHivePrivateOrigin(origin) {
   return origin === PRIVATE_HIVE_ORIGIN || origin === PRIVATE_HIVE_REPLACEMENT_ORIGIN;

@@ -38,7 +38,7 @@ function targetRoute(url,env){
 }
 export function sageRuntimeConfigured(env=process.env){
   try {
-    if(env.HIVE_PRIVATE_ROUTE)hiveBaseUrl(env);
+    if(env.HIVE_PRIVATE_ROUTE)void hiveBaseUrl(env);
     if(!sageRuntimeEnabled(env))return !sageStateEnabled(env)&&env.HIVE_PRIVATE_MESH!=="true";
     if(env.HIVE_PRIVATE_MESH==="true"&&!sageStateEnabled(env))return false;
     config(env);
@@ -69,14 +69,14 @@ function assertNativeHive(target,method,env){
 }
 export async function fetchThroughSage(url,options={},env=process.env,fetchImpl=fetch){
   const requested=new URL(url);
-  if(env.HIVE_PRIVATE_ROUTE)hiveBaseUrl(env);
+  const hiveHost = env.HIVE_PRIVATE_ROUTE ? hiveBaseUrl(env) : undefined;
   if((env.HIVE_POWER_CUSTODY_ENABLED==="true"||hiveRolloutSelection(env)!==null)&&requested.origin==="https://app.koyeb.com"&&
     UUID.test(env.KOYEB_SERVICE_ID_HIVE||"")&&[
       "/v1/services/"+env.KOYEB_SERVICE_ID_HIVE+"/pause",
       "/v1/services/"+env.KOYEB_SERVICE_ID_HIVE+"/resume",
     ].includes(requested.pathname))throw Error("hive-power-legacy-mutation-denied");
   if(env.HIVE_PRIVATE_MESH==="true"){
-    const host=hiveBaseUrl(env);
+    const host=hiveHost !== undefined ? hiveHost : hiveBaseUrl(env);
     if(requested.origin===DEFAULT_HIVE_BASE_URL)throw Error("private-hive-public-fallback-denied");
     if(isProvisionedHivePrivateOrigin(requested.origin)&&requested.origin!==host)throw Error("private-hive-unselected-origin-denied");
     if(requested.origin===host){
