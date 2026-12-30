@@ -1044,7 +1044,8 @@ async function processGuardedVaultWake({idleIO,signal}={}){
       client:selected?createSageStateClient(process.env,limited):stateClient(),
       bucket:r2StateConfig.bucket,stateKey:r2StateConfig.key,
       providerFetch:selected?(url,opts,timeout)=>fetchWithTimeout(url,{...opts,signal:opts.signal?AbortSignal.any([opts.signal,signal]):signal},timeout):fetchWithTimeout,
-      ...(selected?{privateFetch:limited,roleFetch:limited,authorizeMutation:async(request,action)=>{
+      ...(selected?{privateFetch:limited,roleFetch:limited,adoptBoot:idleIO.adoptBoot,verifyAdoptedBoot:idleIO.verifyAdoptedBoot,
+        authorizeMutation:async(request,action)=>{
         if(signal.aborted)return false;
         const current=await readR2Json(CONFIG.operatorControlObjectKey);
         if(!current||current.maintenanceMode!==false)return false;

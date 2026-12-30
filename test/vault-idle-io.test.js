@@ -19,7 +19,7 @@ const clone=structuredClone,resp=(body,extras={},status=200)=>Response.json(body
 const identity=(r)=>({serviceId:r===role?env.MAST_KOYEB_VAULT_CRYPTO_ID:env.MAST_KOYEB_VAULT_TRANSPORT_ID,
  deploymentId:r===role?uuid(3):uuid(4),instanceId:r===role?uuid(5):uuid(6),bootId:r===role?id(1):id(2)});
 function fixture(){
- const trace=[],faults={},r2=new Map(),services={},proofs={},gates={},locals={},claims={};
+ const trace=[],faults={},r2=new Map(),services={},proofs={},gates={},locals={},claims={},adoptions={},challenges=new Set();
  const req={version:1,service:"vault-pair",actor:"hive-owner",requestId:wake,requestedAt:at(-660000),expiresAt:at(-360000)};
  const ready={version:1,service:"vault-pair",actor:"hive-owner",requestId:wake,observedAt:at(-365000),state:"ready",reason:"vault-pair-ready",
   providerPauseSafe:false,transport:identity(roles[1]),crypto:identity(role),proof:{proofId:id(6),checkedAt:at(-366000)}};
@@ -72,6 +72,10 @@ function fixture(){
  const privateFetch=async(url,o)=>{trace.push(["local",url,o.method,readBody(o)]);
   const r=roles.find(r=>url.startsWith("http://hive-"+r+".hive-vault.internal:8000/admin/lifecycle"));assert.ok(r);
   assert.equal(o.headers.authorization,"Bearer "+(r===role?env.MAST_VAULT_CRYPTO_LIFECYCLE_TOKEN:env.MAST_VAULT_TRANSPORT_LIFECYCLE_TOKEN));
+  if(url.includes("/boot-custody-proof/")){
+   assert.equal(o.method,"GET");return resp({version:1,role:r,requestId:url.split("/").at(-1),bootId:locals[r].boot_id,localIntentId:null,phase:"boot_closed",
+    admission:"closed",configured:true,active:0,observedAt:at(),proof:hash(6),...faults.signedOverride});
+  }
   if(o.method==="POST"){const v=readBody(o);assert.deepEqual(Object.keys(v),["boot_id","intent_id"]);locals[r].intent_id=v.intent_id;}
   return resp(locals[r]);};
  const custodyFetch=async(url,o)=>{trace.push(["custody",url,o.method,readBody(o)]);
@@ -93,6 +97,19 @@ function fixture(){
    if(o.method==="PUT"){assert.ok(o.headers["if-match"]||o.headers["if-none-match"]);return resp({},{"x-sage-state-result":"written",etag:planTag});}
   }
   const r=roles.find(r=>p.includes("/roles/"+r+"/"));
+  if(p.includes("/adopt/")){
+   if(p.endsWith("/challenge")){
+    const issued=!challenges.has(r);challenges.add(r);return resp({version:1,role:r,requestId:wake,nonce:id(8),observedAt:at(),issued});
+   }
+   if(o.method==="GET")return adoptions[r]?resp(adoptions[r]):resp({},{"x-sage-state-result":"missing"},404);
+   assert.equal(o.method,"POST");assert.equal(readBody(o).requestId,id(8));
+   if(faults.adoptLostBefore)throw Error("lost before adoption");
+   const g=gates[r];g.bootId=locals[r].boot_id;g.epochId=id(9);g.revision++;g.gateState="admitting";g.freezeAttemptId=null;
+   adoptions[r]={version:1,role:r,requestId:wake,bootId:g.bootId,epochId:g.epochId,gateRevision:g.revision,
+    releaseHash:proofs[r].releaseHash,manifestDigest:proofs[r].manifestDigest,providerEpochHash:proofs[r].epochHash,adoptedAt:at()};
+   if(faults.adoptLostAfter)throw Error("lost after adoption");
+   return resp(adoptions[r]);
+  }
   if(p.endsWith("/provider"))return resp(proofs[r]);
   if(p.endsWith("/dispatch")){
    if(o.method==="POST")return resp({ok:true});
@@ -206,12 +223,29 @@ test("actual wake adapter refuses selected idle without permit and fences all mu
  providerFetch:async(_url,o)=>{assert.equal(o.method,"GET");return resp({offset:0,count:1,instances:[{id:env.KOYEB_INSTANCE_ID,service_id:env.KOYEB_SERVICE_ID,status:"HEALTHY"}]});},
  roleFetch:async()=>{trace.push("role-provider");throw Error("unexpected role");},privateFetch:async()=>{trace.push("private");throw Error("unexpected private");}};
  assert.throws(()=>createVaultWakeIO(args),/permit-unconfigured/);
- const observed=[];const io=createVaultWakeIO({...args,authorizeMutation:async(_req,action)=>{observed.push(action);return false;}});
+ const observed=[];const io=createVaultWakeIO({...args,adoptBoot:async()=>{throw Error("unexpected adoption")},verifyAdoptedBoot:async()=>false,
+  authorizeMutation:async(_req,action)=>{observed.push(action);return false;}});
  assert.deepEqual(await io.readRequest(),req);
  await assert.rejects(io.writeIntent(role,{},{}),/permit-held/);
  await assert.rejects(io.resume(role,req),/permit-held/);
  await assert.rejects(io.provePair(req,{transport:identity(roles[1]),crypto:identity(role)}),/permit-held/);
  await assert.rejects(io.open(role,{boot_id:id(1),intent_id:id(3)}),/permit-held/);
  await assert.rejects(io.recordServiceReceipt(role,req,identity(role),"open"),/permit-held/);
- assert.deepEqual(observed,["intent","resume","pair-proof","open","service-receipt"]);assert.deepEqual(trace,[]);
+ assert.deepEqual(observed,["intent","resume","pair-proof","open","open-service-receipt"]);assert.deepEqual(trace,[]);
+});
+
+function cold(f){f.locals[role].phase="boot_closed";f.locals[role].admission="closed";f.locals[role].intent_id=null;return activeOwner(f);}
+test("role-signed no-data boot adoption uses one-use challenge and exact independent provider/gate receipt",async()=>{
+ const f=fixture(),req=cold(f);const adopted=await f.io.adoptBoot(role,req,identity(role),f.locals[role]);assert.deepEqual(adopted,{epochId:id(9)});
+ assert.equal(await f.io.verifyAdoptedBoot(role,identity(role),id(9)),true);assert.equal(await f.io.verifyAdoptedBoot(role,identity(role),id(7)),false);
+ await f.io.adoptBoot(role,req,identity(role),f.locals[role]);assert.equal(f.trace.filter(x=>x[0]==="idle"&&x[2]==="POST").length,1);
+ const bad=fixture(),badReq=cold(bad);bad.faults.signedOverride={requestId:id(7)};await assert.rejects(bad.io.adoptBoot(role,badReq,identity(role),bad.locals[role]),/signed-boot-unverified/);
+ assert.equal(bad.trace.filter(x=>x[0]==="idle"&&x[2]==="POST").length,0);
+});
+test("uncertain adoption never repeats POST, only exact receipt reconciliation",async()=>{
+ const f=fixture(),req=cold(f);f.faults.adoptLostAfter=true;await assert.rejects(f.io.adoptBoot(role,req,identity(role),f.locals[role]),/lost after/);
+ assert.deepEqual(await f.io.adoptBoot(role,req,identity(role),f.locals[role]),{epochId:id(9)});
+ const g=fixture(),other=cold(g);g.faults.adoptLostBefore=true;await assert.rejects(g.io.adoptBoot(role,other,identity(role),g.locals[role]),/lost before/);
+ await assert.rejects(g.io.adoptBoot(role,other,identity(role),g.locals[role]),/challenge-held/);
+ for(const x of [f,g])assert.equal(x.trace.filter(y=>y[0]==="idle"&&y[2]==="POST").length,1);
 });

@@ -241,7 +241,7 @@ export function createVaultIdleIO({env=process.env,bucket,stateKey,stateFetch=fe
   enabled:true,restoreSameBootSupported:true,now,assertOwner,readPlan,
   async authorizeWake(request,action){
    need(retainedRequest(request,now())&&time(request.expiresAt)>now()&&
-    ["start","intent","resume","pair-proof","open","service-receipt","receipt","ready"].includes(action),"vault-owner-wake-permit-input-invalid");
+    ["start","intent","resume","pair-proof","adopt","open","service-receipt","open-service-receipt","receipt","ready"].includes(action),"vault-owner-wake-permit-input-invalid");
    const plan=await readPlan(),d=await readDemand();
    const p=await idleRecord("/owner-wake-permit/"+request.requestId);
    const later=await readPlan();
@@ -252,7 +252,65 @@ export function createVaultIdleIO({env=process.env,bucket,stateKey,stateFetch=fe
     p.version===1&&p.requestId===request.requestId&&fresh(p.observedAt,now())&&p.planEtag===(plan?.etag??null)&&
     p.demandRevision===d.revision&&d.activeOwnerDemand===true&&p.allowed===true&&typeof p.newBootAdoptionVerified==="boolean"&&
     (open&&p.disposition==="stable-open"||paused&&["pair-paused","adopted-new-boot"].includes(p.disposition))&&
-    (!["open","ready"].includes(action)||p.newBootAdoptionVerified===true&&(open||p.disposition==="adopted-new-boot"));
+    (!["open","open-service-receipt","ready"].includes(action)||p.newBootAdoptionVerified===true&&(open||p.disposition==="adopted-new-boot"));
+  },
+  async adoptBoot(role,request,identity,localEvidence){
+   roleCheck(role);await assertOwner();
+   need(retainedRequest(request,now())&&time(request.expiresAt)>now()&&match(identity?.bootId,HEX)&&identity.serviceId===ids[role]&&
+    localEvidence?.boot_id===identity.bootId&&localEvidence.configured===true,"vault-adoption-input-invalid");
+   const verifyProvider=async()=>{
+    const p=await providerProof(role);
+    need(p.state==="healthy"&&p.serviceId===identity.serviceId&&p.deploymentId===identity.deploymentId&&p.instanceId===identity.instanceId,
+     "vault-adoption-provider-changed");return p;
+   };
+   const checkGate=async(epochId,revision=null)=>{
+    const g=await custodyRecord(role,"/status");
+    need(g?.schema==="vault-durable-work/v1"&&g.role===role&&g.bootId===identity.bootId&&g.epochId===epochId&&
+     g.gateState==="admitting"&&g.freezeAttemptId===null&&g.provider_pause_safe===false&&int(g.revision)&&g.revision>0&&
+     fresh(g.observedAt,now())&&(revision===null||g.revision===revision),"vault-adoption-gate-unverified");
+   };
+   const provider=await verifyProvider(),path="/roles/"+role+"/adopt/"+request.requestId;
+   const verifyReceipt=async r=>{
+    need(keys(r,["version","role","requestId","bootId","epochId","gateRevision","releaseHash","manifestDigest","providerEpochHash","adoptedAt"])&&
+     r.version===1&&r.role===role&&r.requestId===request.requestId&&r.bootId===identity.bootId&&match(r.epochId,HEX)&&
+     int(r.gateRevision)&&r.gateRevision>0&&r.releaseHash===provider.releaseHash&&r.manifestDigest===provider.manifestDigest&&
+     r.providerEpochHash===provider.epochHash&&Number.isFinite(time(r.adoptedAt))&&time(r.adoptedAt)>=time(request.requestedAt)&&time(r.adoptedAt)<=now()+5000,
+     "vault-adoption-receipt-unverified");
+    await checkGate(r.epochId,r.gateRevision);const {observedAt:_first,...stable}=provider,{observedAt:_later,...later}=await verifyProvider();
+    need(same(stable,later),"vault-adoption-provider-changed");
+    return {epochId:r.epochId};
+   };
+   const existing=await idleRecord(path,{missing:true});
+   if(existing)return verifyReceipt(existing);
+   // Already-open boot may be independently accepted from its existing
+   // authoritative gate; no new adoption or local mutation for a new owner request.
+   if(localEvidence.phase==="open"&&localEvidence.admission==="open"&&match(localEvidence.intent_id,HEX)){
+    await checkGate(localEvidence.intent_id);return {epochId:localEvidence.intent_id};
+   }
+   need(localEvidence.phase==="boot_closed"&&localEvidence.admission==="closed"&&localEvidence.active===0&&localEvidence.intent_id===null,
+    "vault-adoption-local-not-cold");
+   const challenge=await idleRecord(path+"/challenge");
+   need(keys(challenge,["version","role","requestId","nonce","observedAt","issued"])&&challenge.version===1&&challenge.role===role&&
+    challenge.requestId===request.requestId&&match(challenge.nonce,HEX)&&fresh(challenge.observedAt,now())&&challenge.issued===true,
+    "vault-adoption-challenge-held");
+   const signed=await boundedJson(await call(privateFetch,privateOrigin[role],"/admin/lifecycle/boot-custody-proof/"+challenge.nonce,localTokens[role]));
+   need(keys(signed,["version","role","requestId","bootId","localIntentId","phase","admission","configured","active","observedAt","proof"])&&
+    signed.version===1&&signed.role===role&&signed.requestId===challenge.nonce&&signed.bootId===identity.bootId&&signed.localIntentId===null&&
+    signed.phase==="boot_closed"&&signed.admission==="closed"&&signed.configured===true&&signed.active===0&&fresh(signed.observedAt,now())&&
+    time(signed.observedAt)>=time(challenge.observedAt)-5000&&match(signed.proof,HASH),"vault-adoption-signed-boot-unverified");
+   // Role+SAGE alone know the custody token; MAST never sees it or attempts
+   // signature verification. SAGE independently verifies HMAC, provider,
+   // owner gate, history, nonce and global all-boot custody before mutation.
+   const result=await boundedJson(await idle(path,"POST",signed)),readback=await idleRecord(path);
+   need(same(result,readback),"vault-adoption-readback-unverified");
+   return verifyReceipt(readback);
+  },
+  async verifyAdoptedBoot(role,identity,epochId){
+   roleCheck(role);need(match(epochId,HEX)&&match(identity?.bootId,HEX)&&identity.serviceId===ids[role],"vault-adoption-input-invalid");
+   const g=await custodyRecord(role,"/status"),p=await providerProof(role);
+   return p.state==="healthy"&&p.serviceId===identity.serviceId&&p.deploymentId===identity.deploymentId&&p.instanceId===identity.instanceId&&
+    g?.schema==="vault-durable-work/v1"&&g.role===role&&g.bootId===identity.bootId&&g.epochId===epochId&&g.gateState==="admitting"&&
+    g.freezeAttemptId===null&&g.provider_pause_safe===false&&fresh(g.observedAt,now());
   },
   async writePlan(value,condition){
    await assertOwner();

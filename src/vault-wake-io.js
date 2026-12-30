@@ -16,7 +16,7 @@ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const condition=record=>record?{IfMatch:record.etag}:{IfNoneMatch:"*"};
 export const vaultWakeEnabled=(env=process.env)=>env.MAST_VAULT_WAKE_ENABLED==="true";
 
-export function createVaultWakeIO({env=process.env,client,bucket,stateKey,providerFetch,privateFetch=fetch,roleFetch=fetch,now=Date.now,authorizeMutation}){
+export function createVaultWakeIO({env=process.env,client,bucket,stateKey,providerFetch,privateFetch=fetch,roleFetch=fetch,now=Date.now,authorizeMutation,adoptBoot,verifyAdoptedBoot}){
   if(!vaultWakeEnabled(env)||env.MAST_VAULT_PRIVATE_READINESS_VERIFIED!=="true"||
       env.MAST_SAGE_STATE_ENABLED!=="true"||env.MAST_SAGE_RUNTIME_ENABLED!=="true"||
       bucket!=="metasystem"||stateKey!==VAULT_WAKE_ROOT||!client||typeof providerFetch!=="function")
@@ -29,7 +29,8 @@ export function createVaultWakeIO({env=process.env,client,bucket,stateKey,provid
     throw Error("vault-identity-unverified");
   const immutableRelease=env.MAST_VAULT_IMMUTABLE_WAKE_ENABLED==="true";
   const idleSelected=env.MAST_VAULT_IDLE_ENABLED==="true";
-  if(idleSelected&&(!immutableRelease||typeof authorizeMutation!=="function"))throw Error("vault-idle-wake-permit-unconfigured");
+  if(idleSelected&&(!immutableRelease||typeof authorizeMutation!=="function"||typeof adoptBoot!=="function"||typeof verifyAdoptedBoot!=="function"))
+    throw Error("vault-idle-wake-permit-unconfigured");
   const permit=async(request,action)=>{if(idleSelected&&await authorizeMutation(request,action)!==true)throw Error("vault-idle-wake-permit-held");};
   const manifestDigests={"vault-transport":env.MAST_VAULT_TRANSPORT_MANIFEST_DIGEST,"vault-crypto":env.MAST_VAULT_CRYPTO_MANIFEST_DIGEST};
   if(immutableRelease&&(!Object.values(manifestDigests).every(x=>/^sha256:[a-f0-9]{64}$/.test(x||""))||
@@ -112,7 +113,17 @@ export function createVaultWakeIO({env=process.env,client,bucket,stateKey,provid
     return JSON.parse(Buffer.concat(chunks).toString("utf8"));
   };
   return {
-    now,serviceIds:ids,assertOwner,assertCurrent,immutableRelease,
+    now,serviceIds:ids,assertOwner,assertCurrent,immutableRelease,durableAdoption:idleSelected,
+    async adoptBoot(role,request,identity,localEvidence){
+      if(!idleSelected)throw Error("vault-idle-adoption-disabled");
+      roleCheck(role);await assertCurrent(request);await assertOwner();await permit(request,"adopt");
+      return adoptBoot(role,request,identity,localEvidence);
+    },
+    async verifyAdoptedBoot(role,request,identity,epochId){
+      if(!idleSelected)return false;
+      roleCheck(role);await assertCurrent(request);await assertOwner();await permit(request,"open");
+      return verifyAdoptedBoot(role,identity,epochId);
+    },
     async readRequest(){pinned=await mailbox();return pinned?.request??null;},
     readReceipt:request=>read(vaultWakeKeys.receipt(request.requestId)),
     async writeReceipt(request,value,prior){
@@ -131,7 +142,7 @@ export function createVaultWakeIO({env=process.env,client,bucket,stateKey,provid
       if(prior?.value.phase==="open"&&phase!=="open")throw Error("vault-service-admission-regression");
       const receipt={version:1,service:role,requestId:request.requestId,observedAt:new Date(now()).toISOString(),
         phase,identity,providerPauseSafe:false};
-      await permit(request,"service-receipt");
+      await permit(request,phase==="open"?"open-service-receipt":"service-receipt");
       await write(key,receipt,condition(prior));
     },
     async provider(role){
