@@ -2,6 +2,7 @@
 // New readiness identities are independent of ciphertext/approval credentials.
 import { GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import { soleHealthyInstance } from "./rams-power-ledger.js";
+import { vaultRoleReleaseRequest } from "./sage-egress.js";
 import { VAULT_ROLES, VAULT_WAKE_ROOT, vaultWakeKeys, validVaultWakeRequest, validVaultWakeReceipt } from "./vault-wake-control.js";
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const TOKEN=/^[A-Za-z0-9_-]{43,86}$/;
@@ -15,7 +16,7 @@ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const condition=record=>record?{IfMatch:record.etag}:{IfNoneMatch:"*"};
 export const vaultWakeEnabled=(env=process.env)=>env.MAST_VAULT_WAKE_ENABLED==="true";
 
-export function createVaultWakeIO({env=process.env,client,bucket,stateKey,providerFetch,privateFetch=fetch,now=Date.now}){
+export function createVaultWakeIO({env=process.env,client,bucket,stateKey,providerFetch,privateFetch=fetch,roleFetch=fetch,now=Date.now}){
   if(!vaultWakeEnabled(env)||env.MAST_VAULT_PRIVATE_READINESS_VERIFIED!=="true"||
       env.MAST_SAGE_STATE_ENABLED!=="true"||env.MAST_SAGE_RUNTIME_ENABLED!=="true"||
       bucket!=="metasystem"||stateKey!==VAULT_WAKE_ROOT||!client||typeof providerFetch!=="function")
@@ -26,6 +27,10 @@ export function createVaultWakeIO({env=process.env,client,bucket,stateKey,provid
       new Set([...Object.values(ids),ownerId,ownerInstance]).size!==4||!providerToken||
       Object.values(ids).some(x=>[env.KOYEB_SERVICE_ID_AIMS,env.KOYEB_SERVICE_ID_RAMS,env.KOYEB_SERVICE_ID_HIVE].includes(x)))
     throw Error("vault-identity-unverified");
+  const immutableRelease=env.MAST_VAULT_IMMUTABLE_WAKE_ENABLED==="true";
+  const manifestDigests={"vault-transport":env.MAST_VAULT_TRANSPORT_MANIFEST_DIGEST,"vault-crypto":env.MAST_VAULT_CRYPTO_MANIFEST_DIGEST};
+  if(immutableRelease&&(!Object.values(manifestDigests).every(x=>/^sha256:[a-f0-9]{64}$/.test(x||""))||
+    new Set(Object.values(manifestDigests)).size!==2))throw Error("vault-role-release-pins-unverified");
   const tokens={"vault-transport":env.MAST_VAULT_TRANSPORT_LIFECYCLE_TOKEN,"vault-crypto":env.MAST_VAULT_CRYPTO_LIFECYCLE_TOKEN};
   if(!Object.values(tokens).every(x=>TOKEN.test(x||""))||tokens["vault-transport"]===tokens["vault-crypto"]||
     Object.values(tokens).some(token=>Object.entries(env).some(([key,value])=>
@@ -104,7 +109,7 @@ export function createVaultWakeIO({env=process.env,client,bucket,stateKey,provid
     return JSON.parse(Buffer.concat(chunks).toString("utf8"));
   };
   return {
-    now,serviceIds:ids,assertOwner,assertCurrent,
+    now,serviceIds:ids,assertOwner,assertCurrent,immutableRelease,
     async readRequest(){pinned=await mailbox();return pinned?.request??null;},
     readReceipt:request=>read(vaultWakeKeys.receipt(request.requestId)),
     async writeReceipt(request,value,prior){
@@ -133,7 +138,26 @@ export function createVaultWakeIO({env=process.env,client,bucket,stateKey,provid
     },
     async resume(role,request){
       roleCheck(role);await assertCurrent(request);await assertOwner();
+      if(immutableRelease)return (await vaultRoleReleaseRequest(role,"resume",request.requestId,env,roleFetch)).ok;
       return (await api("https://app.koyeb.com/v1/services/"+ids[role]+"/resume","POST",request.requestId)).ok;
+    },
+    async verifyRelease(role,request,identity,claim=null){
+      roleCheck(role);await assertCurrent(request);await assertOwner();
+      if(!immutableRelease||claim&&claim.requestId!==request.requestId)return false;
+      try{
+        const response=await vaultRoleReleaseRequest(role,claim?"successor":"healthy",request.requestId,env,roleFetch);
+        if(response.status!==200||!response.headers.get("content-type")?.startsWith("application/json")||!response.body)return false;
+        const reader=response.body.getReader();let n=0;const chunks=[];
+        try{for(;;){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;if(n>4096)return false;chunks.push(Buffer.from(value));}}
+        finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+        const proof=JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        const fields=["version","role","serviceId","requestId","deploymentId","releaseHash","manifestDigest","providerInstanceId","providerPauseSafe",
+          ...(claim?["oldDeploymentId"]:[])];
+        return proof&&Object.keys(proof).length===fields.length&&fields.every(k=>Object.hasOwn(proof,k))&&proof.version===1&&
+          proof.role===role&&proof.serviceId===ids[role]&&proof.requestId===request.requestId&&proof.deploymentId===identity.deploymentId&&
+          proof.providerInstanceId===identity.instanceId&&proof.manifestDigest===manifestDigests[role]&&/^[a-f0-9]{64}$/.test(proof.releaseHash||"")&&
+          proof.providerPauseSafe===false&&(!claim||proof.oldDeploymentId===claim.deploymentId);
+      }catch{return false;}
     },
     local:role=>privateCall(role,"/admin/lifecycle"),
     // Future exact crypto→transport authenticated no-data proof contract.

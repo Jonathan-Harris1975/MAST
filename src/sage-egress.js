@@ -125,6 +125,7 @@ export async function fetchThroughSage(url,options={},env=process.env,fetchImpl=
       const isResume=method==="POST"&&targetId&&target.pathname==="/v1/services/"+targetId+"/resume"&&!target.search&&options.body==null;
       if(!isRead&&!isList&&!isResume)throw Error("vault-provider-path-denied");
       if(isResume){
+        if(env.MAST_VAULT_IMMUTABLE_WAKE_ENABLED==="true")throw Error("vault-immutable-wake-required");
         const attempt=src.get("x-sage-vault-wake-request-id");
         if(!/^[0-9a-f]{32}$/.test(attempt||""))throw Error("vault-wake-request-id-required");
         headers.set("x-sage-vault-wake-request-id",attempt);
@@ -139,6 +140,20 @@ export async function fetchThroughSage(url,options={},env=process.env,fetchImpl=
   // No original URL, cookies, arbitrary headers, or fallback is transmitted.
   return fetchImpl(cfg.edge+PREFIX+route,{method,headers,redirect:"error",signal:options.signal,
     ...(method==="POST"&&options.body!==undefined&&options.body!==null?{body:options.body}:{})});
+}
+// Exact private Vault role release control. Selected separately from legacy
+// provider paths; the SAGE binding derives pinned service/deployment IDs.
+export async function vaultRoleReleaseRequest(role,action,requestId,env=process.env,fetchImpl=fetch){
+  if(env.MAST_VAULT_IMMUTABLE_WAKE_ENABLED!=="true"||env.MAST_VAULT_WAKE_ENABLED!=="true"||
+    !sageRuntimeEnabled(env)||!sageStateEnabled(env)||!["vault-transport","vault-crypto"].includes(role)||
+    !["healthy","resume","successor"].includes(action)||!/^[a-f0-9]{32}$/.test(requestId||"")||
+    !/^[!-~]{32,512}$/.test(env.KOYEB_TOKEN||""))throw Error("vault-immutable-wake-unconfigured");
+  const cfg=config(env);
+  return fetchImpl(cfg.edge+PREFIX+"/vault-role-release/"+role+"/"+action,{
+    method:action==="healthy"?"GET":"POST",redirect:"error",signal:AbortSignal.timeout(60000),
+    headers:{authorization:"Bearer "+cfg.token,"x-sage-upstream-authorization":"Bearer "+env.KOYEB_TOKEN,
+      "x-sage-vault-wake-request-id":requestId},
+  });
 }
 // Exact additional guarded control surface on the existing authenticated
 // SAGE edge. No arbitrary URL, new token, provider callback or fallback.

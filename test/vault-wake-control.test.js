@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {GetObjectCommand,PutObjectCommand} from "@aws-sdk/client-s3";
 import {advanceVaultWake,validVaultWakeRequest,validVaultWakeReceipt,vaultWakeKeys,VAULT_WAKE_ROOT} from "../src/vault-wake-control.js";
 import {createVaultWakeIO,vaultWakeEnabled} from "../src/vault-wake-io.js";
-import {createSageStateClient,fetchThroughSage} from "../src/sage-egress.js";
+import {createSageStateClient,fetchThroughSage,vaultRoleReleaseRequest} from "../src/sage-egress.js";
 const now=Date.parse("2026-12-29T07:45:00.000Z");
 const uuid=n=>String(n).repeat(8)+"-"+String(n).repeat(4)+"-"+String(n).repeat(4)+"-"+String(n).repeat(4)+"-"+String(n).repeat(12);
 const roles=["vault-transport","vault-crypto"];
@@ -274,4 +274,59 @@ test("Vault pair shares authoritative deployment proof and still requires exact 
  const held=fake({states:{[roles[0]]:[conflicting]}});
  assert.equal((await advanceVaultWake(request(),held.io)).reason,"vault-provider-unverified");
  assert.ok(held.trace.every(x=>!x.startsWith("resume")&&!x.startsWith("open")&&!x.includes("vault-crypto")));
+});
+
+test("immutable controller accepts new role deployment only after exact authenticated proof; never replays resume",async()=>{
+ const role=roles[0],next=uuid(9),successor=provider(role,"HEALTHY",{active_deployment_id:next,latest_deployment_id:next});
+ successor.instances.instances[0].deployment_id=next;
+ const states={[role]:[provider(role,"PAUSED"),provider(role,"PAUSED"),successor]};
+ const noProof=fake({states});noProof.io.immutableRelease=true;noProof.io.verifyRelease=async()=>false;
+ assert.equal((await advanceVaultWake(request(),noProof.io)).reason,"vault-provider-epoch-changed");
+ assert.equal(noProof.records[role].value.phase,"resume_claimed");assert.deepEqual(noProof.trace.filter(x=>x.startsWith("resume:")),["resume:"+role]);
+ assert.ok(noProof.trace.every(x=>!x.includes(roles[1])));
+ const replay=fake({states:{[role]:[successor]},intents:noProof.records});replay.io.immutableRelease=true;
+ replay.io.verifyRelease=async(r,_req,identity,claim)=>{replay.trace.push("release:"+r);
+  if(r===role){assert.equal(identity.deploymentId,next);assert.equal(claim.deploymentId,deployments[role]);}
+  return true;};
+ assert.equal((await advanceVaultWake(request(),replay.io)).state,"ready");
+ assert.equal(replay.records[role].value.phase,"resume_observed");
+ assert.ok(replay.trace.every(x=>!x.startsWith("resume:")));
+ assert.ok(replay.trace.indexOf("release:"+role)<replay.trace.indexOf("intent:"+role+":resume_observed"));
+ assert.ok(replay.trace.indexOf("receipt:"+role+":configured")<replay.trace.indexOf("provider:"+roles[1]));
+ const legacy=fake({states});assert.equal((await advanceVaultWake(request(),legacy.io)).reason,"vault-provider-epoch-changed");
+});
+test("immutable already-healthy role requires release proof, never reaches crypto on hold",async()=>{
+ const f=fake();f.io.immutableRelease=true;f.io.verifyRelease=async()=>false;
+ assert.equal((await advanceVaultWake(request(),f.io)).reason,"vault-provider-unverified");
+ assert.ok(f.trace.every(x=>!x.includes(roles[1])&&!x.startsWith("resume:")&&!x.startsWith("open:")));
+});
+test("selected role egress fixed method/identity and legacy resume forbidden before network",async()=>{
+ const selected={...env,MAST_VAULT_IMMUTABLE_WAKE_ENABLED:"true",KOYEB_TOKEN:"p".repeat(43)};
+ let count=0;
+ for(const action of ["healthy","resume","successor"]){
+  const response=await vaultRoleReleaseRequest(roles[0],action,request().requestId,selected,async(url,opts)=>{
+    count++;assert.ok(url.endsWith("/vault-role-release/"+roles[0]+"/"+action));
+    assert.equal(opts.method,action==="healthy"?"GET":"POST");
+    assert.equal(opts.headers.authorization,"Bearer "+selected.MAST_SAGE_RUNTIME_TOKEN);
+    assert.equal(opts.headers["x-sage-upstream-authorization"],"Bearer "+selected.KOYEB_TOKEN);
+    assert.equal(opts.headers["x-sage-vault-wake-request-id"],request().requestId);
+    assert.equal(opts.redirect,"error");assert.equal(opts.body,undefined);return Response.json({ok:true});
+  });assert.equal(response.status,200);
+ }
+ for(const [role,action,config] of [["hive","resume",selected],[roles[0],"pause",selected],[roles[0],"resume",env]]){
+  await assert.rejects(vaultRoleReleaseRequest(role,action,request().requestId,config,()=>{throw Error("must-not-fetch");}),/vault-immutable-wake-unconfigured/);
+ }
+ const old="https://app.koyeb.com/v1/services/"+ids[roles[0]]+"/resume";
+ await assert.rejects(fetchThroughSage(old,{method:"POST",headers:{"x-sage-vault-wake-request-id":request().requestId}},selected,()=>{throw Error("must-not-fetch");}),/vault-immutable-wake-required/);
+ assert.equal(count,3);
+});
+test("immutable IO separately pins two distinct role digests, unchanged legacy defaults",()=>{
+ const args={client:{send(){throw Error("no state");}},bucket:"metasystem",stateKey:VAULT_WAKE_ROOT,providerFetch(){throw Error("no provider");},now:()=>now};
+ assert.equal(createVaultWakeIO({...args,env}).immutableRelease,false);
+ assert.throws(()=>createVaultWakeIO({...args,env:{...env,MAST_VAULT_IMMUTABLE_WAKE_ENABLED:"true"}}),/vault-role-release-pins-unverified/);
+ const digest="sha256:"+"a".repeat(64);
+ assert.throws(()=>createVaultWakeIO({...args,env:{...env,MAST_VAULT_IMMUTABLE_WAKE_ENABLED:"true",
+  MAST_VAULT_TRANSPORT_MANIFEST_DIGEST:digest,MAST_VAULT_CRYPTO_MANIFEST_DIGEST:digest}}),/vault-role-release-pins-unverified/);
+ assert.equal(createVaultWakeIO({...args,env:{...env,MAST_VAULT_IMMUTABLE_WAKE_ENABLED:"true",
+  MAST_VAULT_TRANSPORT_MANIFEST_DIGEST:digest,MAST_VAULT_CRYPTO_MANIFEST_DIGEST:"sha256:"+"b".repeat(64)}}).immutableRelease,true);
 });
