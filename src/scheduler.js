@@ -17,6 +17,9 @@ import { advanceHiveWake, validHiveWakeRequest } from "./hive-wake-control.js";
 import { advanceHivePower, hiveScheduleHold, unresolvedHiveWake, hiveRolloutSelection, hiveIdlePauseEnabled } from "./hive-power-control.js";
 import { advanceVaultWake, validVaultWakeReceipt } from "./vault-wake-control.js";
 import { createVaultWakeIO, vaultWakeEnabled } from "./vault-wake-io.js";
+import { advanceVaultIdle } from "./vault-idle-control.js";
+import { createVaultIdleIO, vaultIdleEnabled } from "./vault-idle-io.js";
+import { createVaultRuntimeLane, budgetedVaultFetch } from "./vault-runtime-lane.js";
 
 const MAILBOX_CLEANUP_JOB = "onecom-mailbox-cleanup";
 const CLEANUP_ACCOUNTS = ["info", "admin", "newsletter"];
@@ -1032,26 +1035,61 @@ async function processGuardedHiveWake({scheduled=false,operator=false}={}) {
 // Explicit owner mailbox only, never a scheduled/ordinary HIVE login wake.
 // Run independently of publishing work; a slow provider observation cannot
 // hold the main tick. Durable conditional claims survive any process exit.
-let vaultWakeActive=false;
-async function processGuardedVaultWake(){
-  if(vaultWakeActive)return;
-  vaultWakeActive=true;
+async function processGuardedVaultWake({idleIO,signal}={}){
   try{
-    if(CONFIG.stateBackend!=="r2"||!sageStateConfigured())return;
-    const io=createVaultWakeIO({client:stateClient(),bucket:r2StateConfig.bucket,stateKey:r2StateConfig.key,providerFetch:fetchWithTimeout});
+    if(CONFIG.stateBackend!=="r2"||!sageStateConfigured())return "held";
+    const selected=idleIO?.enabled===true;
+    const limited=selected?budgetedVaultFetch(signal):null;
+    const io=createVaultWakeIO({
+      client:selected?createSageStateClient(process.env,limited):stateClient(),
+      bucket:r2StateConfig.bucket,stateKey:r2StateConfig.key,
+      providerFetch:selected?(url,opts,timeout)=>fetchWithTimeout(url,{...opts,signal:opts.signal?AbortSignal.any([opts.signal,signal]):signal},timeout):fetchWithTimeout,
+      ...(selected?{privateFetch:limited,roleFetch:limited,authorizeMutation:async(request,action)=>{
+        if(signal.aborted)return false;
+        const current=await readR2Json(CONFIG.operatorControlObjectKey);
+        if(!current||current.maintenanceMode!==false)return false;
+        return idleIO.authorizeWake(request,action);
+      }}:{})
+    });
     const request=await io.readRequest();
-    if(!request)return;
+    if(!request)return "none";
     const previous=await io.readReceipt(request);
-    if(previous?.value.state==="ready"&&validVaultWakeReceipt(previous.value,request))return;
+    if(previous?.value.state==="ready"&&validVaultWakeReceipt(previous.value,request))return "ready";
+    if(selected){
+      try{if(!await idleIO.authorizeWake(request,"start"))return "blocked";}
+      catch{return "blocked";}
+    }
     let result;
     try{result=await advanceVaultWake(request,io);}
     catch{result={version:1,service:"vault-pair",actor:"hive-owner",requestId:request.requestId,
       observedAt:new Date().toISOString(),state:"unknown",reason:"vault-controller-unverified",providerPauseSafe:false,
       transport:null,crypto:null,proof:null};}
     await io.writeReceipt(request,result,previous);
-  }catch{/* Exact receipt or durable claim remains authoritative; no automatic replay. */}
-  finally{vaultWakeActive=false;}
+    return "processed";
+  }catch{/* Exact receipt or durable claim remains authoritative; no automatic replay. */return "held";}
 }
+
+// Idle and owner wake share ONE independent bounded background lane. The
+// scheduled jobs and their existing RAMS/HIVE state machines never await it.
+// Each run checks the exact operator document before idle mutations; a missing
+// document is not a grant. SAGE must independently fence owner demand and
+// provider delivery across process restarts, and adopt new-boot work gates.
+const vaultRuntimeLane=createVaultRuntimeLane({
+  wake:processGuardedVaultWake,
+  createIdle:signal=>{
+    if(CONFIG.stateBackend!=="r2"||!sageStateConfigured())throw Error("vault-idle-state-unconfigured");
+    const limited=budgetedVaultFetch(signal);
+    return createVaultIdleIO({bucket:r2StateConfig.bucket,stateKey:r2StateConfig.key,
+      stateFetch:limited,providerFetch:limited,privateFetch:limited,custodyFetch:limited,idleFetch:limited});
+  },
+  advanceIdle:advanceVaultIdle,
+  authorizeIdle:async()=>{
+    const control=await readR2Json(CONFIG.operatorControlObjectKey);
+    if(!control||control.schedulerEnabled!==true||control.maintenanceMode!==false||
+       !Array.isArray(control.commands)||control.commands.length||!booleanEnv("SCHEDULER_ENABLED",true))
+      throw Error("vault-idle-operator-unverified");
+  }
+});
 
 function ramsPowerEnabled() {
   return process.env.RAMS_POWER_DRAIN_ENABLED === "true";
@@ -2763,7 +2801,10 @@ export async function runDueJobs({ at = new Date(), trigger = "scheduled-tick" }
     else await processGuardedHiveWake({scheduled});
   }
 
-  if (vaultWakeEnabled() && !state.operator.maintenanceMode) void processGuardedVaultWake();
+  if (vaultWakeEnabled() || vaultIdleEnabled()) void vaultRuntimeLane.run({
+    wakeEnabled:vaultWakeEnabled(),idleEnabled:vaultIdleEnabled(),maintenance:state.operator.maintenanceMode,
+    schedulerEnabled:state.operator.schedulerEnabled,
+  });
 
   // The R2 operator-control object is reserved for MAST's own maintenance/scheduler
   // commands. HIVE performs user-requested AIMS/RAMS wake actions directly through
@@ -3087,11 +3128,13 @@ export async function getStatus() {
       stateObjectKey: CONFIG.stateBackend === "r2" ? CONFIG.stateObjectKey : null,
       stateFile: CONFIG.stateBackend === "local" ? CONFIG.stateFile : null,
       pretriggerChecksEnabled: booleanEnv("AIMS_PRETRIGGER_CHECKS_ENABLED", true),
+      vaultIdleEnabled: vaultIdleEnabled(),
     },
     jobCount: jobs.length,
     pretriggerJobCount: jobs.filter((job) => job.managedPretrigger).length,
     runningJobs: [...runningJobs],
     activeExecutionLanes: Object.fromEntries(activeExecutionLanes),
+    ...(vaultIdleEnabled()?{vaultIdleObservation:vaultRuntimeLane.status()}:{}),
     pendingExecutionLanes: Object.fromEntries(pendingExecutionLanes),
     state: {
       startedAt: state.startedAt,
