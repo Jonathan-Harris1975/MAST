@@ -164,3 +164,17 @@ completed rebind; actual production acceptance must prove original route
 denial (not generic app error), fresh authenticated native/private calls and
 the next ordinary governance window, with equivalent internal security
 coverage. Local fixtures never perform external rollout or power operations.
+
+### Immutable registry resume (default off)
+
+Only after an owner-approved digest-pinned private HIVE image rollout and
+verified provider resolved-digest proof, SAGE and MAST may separately enable
+`HIVE_POWER_AUTO_RESUME_REBIND_ENABLED=true`. The existing static owner pins
+anchor the initial release. A consumed resume claim can acquire a new Koyeb
+deployment ID without changing the image or runtime definition. MAST follows
+only the independently verified durable SAGE gate. It verifies the sole
+provider instance, new authenticated private boot and readiness twice,
+rechecks the exact gate and exclusive ownership, then asks SAGE to rebind
+the same one-use claim. No new provider dispatch is sent. A mismatched,
+unknown or malformed proof holds rather than replaying a power request.
+Explicit owner rollout remains static and excludes automatic rebind.
