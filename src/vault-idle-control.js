@@ -15,7 +15,8 @@ const match=(v,re)=>typeof v==="string"&&re.test(v);
 const time=v=>typeof v==="string"&&TI.test(v)?Date.parse(v):NaN;
 const fresh=(v,now)=>Number.isFinite(time(v))&&time(v)<=now+5000&&time(v)>=now-FRESH;
 const int=v=>Number.isSafeInteger(v)&&v>=0;
-const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const sorted=v=>Array.isArray(v)?v.map(sorted):v!==null&&typeof v==="object"?Object.fromEntries(Object.keys(v).sort().map(k=>[k,sorted(v[k])])):v;
+const same=(a,b)=>JSON.stringify(sorted(a))===JSON.stringify(sorted(b));
 const iso=now=>new Date(now).toISOString();
 const OUT=(state,reason)=>({state,reason,providerPauseSafe:false});
 const gateLanes=role=>role==="vault-crypto"?["seal","owner-inbound","owner-outbound"]:["transport"];
@@ -53,7 +54,7 @@ function validHistory(h,now){
 const historyClear=h=>Object.values(h.domains).every(v=>v.unresolved===0&&v.ambiguous===0);
 function validDemand(d,now){
  return keys(d,["version","observedAt","revision","activeOwnerDemand","unresolvedOwnerDemand","idleSince","complete"])&&d.version===1&&
-  fresh(d.observedAt,now)&&int(d.revision)&&typeof d.activeOwnerDemand==="boolean"&&typeof d.unresolvedOwnerDemand==="boolean"&&d.complete===true&&
+  fresh(d.observedAt,now)&&match(d.revision,HASH)&&typeof d.activeOwnerDemand==="boolean"&&typeof d.unresolvedOwnerDemand==="boolean"&&d.complete===true&&
   Number.isFinite(time(d.idleSince))&&time(d.idleSince)<=now;
 }
 function snapshotIdentity(s){
@@ -91,7 +92,7 @@ function validPlan(p,now){
   Number.isFinite(time(p.createdAt))&&time(p.createdAt)<=now+5000&&stages.includes(p.phase)&&keys(p.identities,roles)&&
   Object.values(p.identities).every(validIdentity)&&["serviceId","deploymentId","instanceId","releaseHash","manifestDigest","bootId"].every(k=>
    p.identities[roles[0]][k]!==p.identities[roles[1]][k])&&keys(p.restoreEpochs,roles)&&
-  Object.entries(p.restoreEpochs).every(([role,e])=>e===null||e===p.attemptId&&e!==p.identities[role].epochId)&&int(p.initialDemandRevision);
+  Object.entries(p.restoreEpochs).every(([role,e])=>e===null||e===p.attemptId&&e!==p.identities[role].epochId)&&match(p.initialDemandRevision,HASH);
 }
 const freezeKeys=["schema","role","attemptId","bootId","epochId","fromRevision","frozenRevision","kind","frozenAt"];
 function validFreezeReceipt(v,p,role,now){
@@ -107,17 +108,17 @@ function validThawReceipt(v,p,role,now){
   v.epochId===x.epochId&&v.newBootId===x.bootId&&v.newEpochId===p.attemptId&&v.frozenRevision===x.initialRevision+1&&v.openedRevision===x.initialRevision+2&&
   Number.isFinite(time(v.openedAt))&&time(v.openedAt)>=time(p.createdAt)&&time(v.openedAt)<=now+5000;
 }
-const claimKeys=["version","role","attemptId","claimId","serviceId","deploymentId","instanceId","releaseHash","manifestDigest","providerEpochHash","bootId","epochId","gateRevision","claimedAt"];
+const claimKeys=["version","role","attemptId","claimId","serviceId","deploymentId","instanceId","releaseHash","manifestDigest","providerEpochHash","bootId","epochId","gateRevision","demandRevision","claimedAt"];
 function validClaim(c,p,role,now){
  const x=p.identities[role];
  return keys(c,claimKeys)&&c.version===1&&c.role===role&&c.attemptId===p.attemptId&&match(c.claimId,HEX)&&
   ["serviceId","deploymentId","instanceId","releaseHash","manifestDigest","providerEpochHash","bootId","epochId"].every(k=>c[k]===x[k])&&
-  c.gateRevision===x.initialRevision+1&&Number.isFinite(time(c.claimedAt))&&time(c.claimedAt)>=time(p.createdAt)&&time(c.claimedAt)<=now+5000;
+  c.gateRevision===x.initialRevision+1&&c.demandRevision===p.initialDemandRevision&&Number.isFinite(time(c.claimedAt))&&time(c.claimedAt)>=time(p.createdAt)&&time(c.claimedAt)<=now+5000;
 }
 const pauseKeys=["version","role","attemptId","claimId","serviceId","deploymentId","releaseHash","manifestDigest","oldInstanceId","oldEpochHash",
- "bootId","epochId","gateRevision","pausedAt","providerEpochHash","activeInstances","privateVerified","observedAt"];
+ "bootId","epochId","gateRevision","demandRevision","pausedAt","providerEpochHash","activeInstances","privateVerified","observedAt"];
 function validPauseReceipt(r,c,now){
- return keys(r,pauseKeys)&&r.version===1&&["role","attemptId","claimId","serviceId","deploymentId","releaseHash","manifestDigest","bootId","epochId","gateRevision"].every(k=>r[k]===c[k])&&
+ return keys(r,pauseKeys)&&r.version===1&&["role","attemptId","claimId","serviceId","deploymentId","releaseHash","manifestDigest","bootId","epochId","gateRevision","demandRevision"].every(k=>r[k]===c[k])&&
   r.oldInstanceId===c.instanceId&&r.oldEpochHash===c.providerEpochHash&&match(r.providerEpochHash,HASH)&&r.providerEpochHash!==c.providerEpochHash&&
   r.activeInstances===0&&r.privateVerified===true&&fresh(r.observedAt,now)&&Number.isFinite(time(r.pausedAt))&&time(r.pausedAt)>=time(c.claimedAt)&&
   time(r.pausedAt)<=time(r.observedAt)+5000;
@@ -310,7 +311,7 @@ export async function advanceVaultIdle(io){
    // Persist claimed BEFORE asking SAGE for the one-use provider authority.
    // Crash before dispatch is intentionally held, never replayed.
    await setPhase(r===roles[0]?"crypto-pause-claimed":"transport-pause-claimed");
-   const claimedRecord=await io.claimPause(r,{attemptId:p.attemptId,identity:x,gateRevision:x.initialRevision+1});
+   const claimedRecord=await io.claimPause(r,{attemptId:p.attemptId,identity:x,gateRevision:x.initialRevision+1,demandRevision:p.initialDemandRevision});
    if(!keys(claimedRecord,["created","receipt"])||claimedRecord.created!==true||!validClaim(claimedRecord.receipt,p,r,now()))
     return OUT("held","vault-pause-claim-unverified");
    const claim=claimedRecord.receipt;

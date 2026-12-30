@@ -1,0 +1,20 @@
+# Vault durable idle authority adapter (staged, disabled)
+
+This companion to the pure Vault idle controller is an adapter, not production activation. Both role images must be independently accepted and their role-specific private provider definitions and digest baseline verified before selection. No general provider pause route, additional provider token scope, credentials, scheduler calls, or production settings are created here.
+
+## Fixed authority and provenance
+
+- Existing scoped MAST SAGE state client reads the exact Vault owner wake pointer/request/receipt twice. Missing, ambiguous or expired non-terminal evidence is held; no inference from silence.
+- Independently complete all-owner-grant and browser relay evidence must match the shared D1 demand authority's semantic hash, current no-active/no-unresolved evidence and exact revision. The revision is the server-owned common 64-hex fence, **not** a client clock or R2 ETag alone. The edge must atomically fence authenticated owner start before any provider dispatch.
+- Existing scoped MAST SAGE runtime client reads each exact role provider service and complete service-wide instance inventory twice. Raw provider service epoch is hashed against the SAGE role receipt; private TCP8000, Frankfurt, exact independently pinned image and digest, exact role compute, fixed scaling, no public exposure, manifests, and sole instance are checked. No direct public provider route fallback.
+- Local lifecycle requests use fixed private Vault role origins and independent existing lifecycle identities. Closure/open adoption requires the exact boot and epoch/intent, not a generic health result.
+- Work custody uses the dedicated fixed `/v1/control/vault-work-custody/<role>` status/freeze/open and immutable attempt-bound freeze/reopen receipt endpoints. Exact CAS and all-boot lane counts are required. The real runtime's `provider_pause_safe:false` remains intact.
+- Idle authority uses fixed `/v1/control/vault-idle` demand, owner-grants, history, plan, role provider, claim, dispatch, observe and owner wake readback paths. The plan is exact CAS with an opaque quoted 64-hex ETag and explicit read/written/missing/precondition markers. Role claims bind exact plan ETag and common demand revision. One-use claim plus matching internal delivery receipt is required even if a provider response appears successful.
+- Dispatch body contains only the exact claim ID. No generic provider path/secret is delegated. Edge must atomically verify exact common demand revision, both frozen roles/all-boot work, independent historical/external proof, role-specific release and crypto-before-transport order before delivering its single provider action. Ambiguity never triggers retry.
+- Observe GET is read-only and must refresh provider evidence; explicit authoritative missing alone permits metadata-only observe POST. Neither may mutate provider state. No synthetic test passes as historical operational proof.
+
+## Configuration, held by default
+
+`MAST_VAULT_IDLE_ENABLED` and `MAST_VAULT_IDLE_RESTORE_VERIFIED` remain false/unset. Independently approved, distinct work/idle controller identities would use `MAST_VAULT_WORK_CONTROL_TOKEN` and `MAST_VAULT_IDLE_CONTROL_TOKEN`; this source neither provisions nor enables them. Existing scoped state/runtime/wake/private-readiness/immutable-wake configuration and exact separate role manifest pins are prerequisites, not evidence that the new routes exist. The scheduler is intentionally not wired until the SAGE implementation, real historical/relay terminal proof, cold wake, custody gate adoption and both lifecycle verifications exist. Any missing binding or stale/malformed receipt fails closed.
+
+The focused 26 fixture cases exercise the pure controller, adapter through the actual existing constrained state/runtime client source, and mocked transport including wrong identity, stale demand, expiry, drift, plan CAS, private lifecycle and delivery receipt rejection. These tests do not authorize live writes or establish production readiness.

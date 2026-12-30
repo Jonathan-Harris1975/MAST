@@ -7,7 +7,7 @@ const uuid=n=>String(n).repeat(8)+"-"+String(n).repeat(4)+"-"+String(n).repeat(4
 const clone=structuredClone, id=n=>String(n).repeat(32), hash=n=>String(n).repeat(64);
 function fixture(){
  let plan=null,seq=0,newIds=0,clock=NOW;const state={},claims={},deliveries={},freezes={},thaws={},trace=[],faults={};
- const demand={version:1,observedAt:at(),revision:1,activeOwnerDemand:false,unresolvedOwnerDemand:false,idleSince:at(-VAULT_IDLE_AFTER_MS-1000),complete:true};
+ const demand={version:1,observedAt:at(),revision:hash(1),activeOwnerDemand:false,unresolvedOwnerDemand:false,idleSince:at(-VAULT_IDLE_AFTER_MS-1000),complete:true};
  const history={version:1,scope:"all-vault-boots-all-retained-operations",observedAt:at(),domains:Object.fromEntries(
   ["ingestion","claims","exports","provenance","relay"].map(k=>[k,{complete:true,unresolved:0,ambiguous:0}]))};
  for(let i=0;i<roles.length;i++){
@@ -74,7 +74,7 @@ function fixture(){
    assert.equal(plan.value.phase,role===cryptoRole?"crypto-pause-claimed":"transport-pause-claimed");
    if(claims[role])return {created:false,receipt:clone(claims[role])};
    const x=body.identity,{initialRevision,initialLocalIntent,...pins}=x;
-   const c={version:1,role,attemptId:body.attemptId,claimId:id(role===cryptoRole?8:9),...pins,gateRevision:body.gateRevision,claimedAt:seen()};
+   const c={version:1,role,attemptId:body.attemptId,claimId:id(role===cryptoRole?8:9),...pins,gateRevision:body.gateRevision,demandRevision:body.demandRevision,claimedAt:seen()};
    if(faults.claimWrong)c.manifestDigest="sha256:"+hash(9);
    claims[role]=c;return {created:true,receipt:clone(c)};
   },
@@ -90,7 +90,7 @@ function fixture(){
    trace.push("observe:"+role);const s=state[role];
    if(!deliveries[role]||s.provider.state!=="paused"||faults.noReceipt===role)return null;
    return {version:1,role,attemptId:c.attemptId,claimId:c.claimId,serviceId:c.serviceId,deploymentId:c.deploymentId,releaseHash:c.releaseHash,
-    manifestDigest:c.manifestDigest,oldInstanceId:c.instanceId,oldEpochHash:c.providerEpochHash,bootId:c.bootId,epochId:c.epochId,gateRevision:c.gateRevision,
+    manifestDigest:c.manifestDigest,oldInstanceId:c.instanceId,oldEpochHash:c.providerEpochHash,bootId:c.bootId,epochId:c.epochId,gateRevision:c.gateRevision,demandRevision:c.demandRevision,
     pausedAt:s.provider.pausedAt,providerEpochHash:s.provider.epochHash,activeInstances:0,privateVerified:true,observedAt:seen()};
   },
  };
@@ -98,7 +98,7 @@ function fixture(){
  const tick=()=>advanceVaultIdle(io);
  async function to(target,limit=30){for(let i=0;i<limit&&phase()!==target;i++){const r=await tick();assert.ok(r.state!=="held",JSON.stringify({r,phase:phase()}));}
   assert.equal(phase(),target);}
- function ownerDemand(){demand.activeOwnerDemand=true;demand.revision++;}
+ function ownerDemand(){demand.activeOwnerDemand=true;demand.revision=hash(2);}
  return {io,state,claims,deliveries,freezes,thaws,trace,faults,demand,history,phase,tick,to,ownerDemand,setActive,clock:ms=>clock+=ms,plan:()=>clone(plan)};
 }
 test("default-off and old/ambiguous historical work never dispatches or freezes",async()=>{

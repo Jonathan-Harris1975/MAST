@@ -13,7 +13,7 @@ It never operates on ordinary HIVE, RAMS, arbitrary Koyeb services or
 user file data. It emits `providerPauseSafe:false` even in the completed
 state because it is not an authority to initiate another provider mutation.
 
-## Explicit adapter contract (not yet implemented)
+## Explicit adapter contract (staged companion implements transport)
 
 All operations below are fixed role/control operations, not generic
 provider or SQL paths. The adapter must use existing verified scoped
@@ -25,7 +25,7 @@ activation is blocked; do not create or broaden credentials implicitly.
 |---|---|
 | `assertOwner()` | Existing exclusive MAST instance authority; throw if ambiguous. |
 | `readPlan()`, `writePlan(plan,condition)` | Fixed private durable idle-plan key, CAS (`IfNoneMatch:"*"` or exact prior ETag) and independent readback. Return only exact saved ETag. SAGE must deny arbitrary state writes. |
-| `readDemand()` | Exact version 1, fresh observedAt, complete:true, monotonic revision of owner demand, activeOwnerDemand/unresolvedOwnerDemand, and idleSince computed from complete current owner request/grant evidence and terminal activity. No active/grant/unknown inference from silence, health or timestamps. |
+| `readDemand()` | Exact version 1, fresh observedAt, complete:true, opaque server-issued common 64-hex D1 owner-demand revision (atomically fenced, never inferred from expiry), activeOwnerDemand/unresolvedOwnerDemand, and idleSince computed from complete current owner request/grant evidence and terminal activity. No active/grant/unknown inference from silence, health or timestamps. |
 | `readHistory()` | Exact version 1, scope `all-vault-boots-all-retained-operations`, fresh observedAt, per-domain `ingestion,claims,exports,provenance,relay` with complete:true and nonnegative unresolved/ambiguous counts. Missing evidence is not zero. Every domain must be zero before any pause. Existing five historical synthetic-window claims and missing outbound terminal/no-work receipts must be independently reconciled or explicitly proven synthetic with exact evidence; do not delete or expire them. |
 | `snapshot(role)` | Fresh exact provider release + service epoch proof derived from SAGE role pin/approved manifest, private network, exact service/deployment, sole healthy deployment-filtered instance or current exact paused epoch and zero instances. Return the narrow provider object specified in source, current exact SAGE work gate, and authenticated local lifecycle receipt (null only when provider proven paused). Gate active count covers all boots/epochs/lanes, not just current boot. Provider epoch hash must bind the stable service status/version/latest/active/updated/paused metadata; use exact scoped role routes, no arbitrary provider access. |
 | `newIdentity()` | Unique 32-lowercase-hex idle/control identity; never reused as a prior epoch. |
@@ -88,8 +88,8 @@ Vault runtime definitions must be replaced by independently accepted
 private role images with verified baseline manifests. A new fixed
 SAGE role pause-claim/delivery/reconciliation route, authoritative
 all-retained historical/relay reconciliation, exact demand ledger,
-scope-preserving adapter and durable idle-plan CAS must exist before this
-pure controller can be wired to MAST. Wire the future
+scope-preserving adapter and durable idle-plan CAS must be deployed and independently verified before this
+controller can be wired to MAST; the transport candidate alone is insufficient. Wire the future
 `MAST_VAULT_IDLE_ENABLED` only default-off; do not schedule or enable it
 until the real no-file private wake, owner receipt and both drain/readback
 acceptance pass. Keep every live provider write flag unchanged. All tests
