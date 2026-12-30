@@ -240,14 +240,17 @@ export function createVaultIdleIO({env=process.env,bucket,stateKey,stateFetch=fe
  return {
   enabled:true,restoreSameBootSupported:true,now,assertOwner,readPlan,
   async authorizeWake(request,action){
-   need(retainedRequest(request,now())&&time(request.expiresAt)>now()&&["start","intent","resume","pair-proof","open","service-receipt","receipt","ready"].includes(action),"vault-owner-wake-permit-input-invalid");
+   need(retainedRequest(request,now())&&time(request.expiresAt)>now()&&
+    ["start","intent","resume","pair-proof","open","service-receipt","receipt","ready"].includes(action),"vault-owner-wake-permit-input-invalid");
    const plan=await readPlan(),d=await readDemand();
    const p=await idleRecord("/owner-wake-permit/"+request.requestId);
    const later=await readPlan();
    const stable=(!plan&&!later)||plan&&later&&plan.etag===later.etag&&same(plan.value,later.value);
    const phase=plan?.value?.phase??null;
    const open=phase===null||["cancelled","restored"].includes(phase),paused=phase==="paused";
-   return stable&&keys(p,["version","requestId","observedAt","planEtag","demandRevision","allowed","disposition","newBootAdoptionVerified"])&&p.version===1&&p.requestId===request.requestId&&fresh(p.observedAt,now())&&p.planEtag===(plan?.etag??null)&&p.demandRevision===d.revision&&d.activeOwnerDemand===true&&p.allowed===true&&typeof p.newBootAdoptionVerified==="boolean"&&
+   return stable&&keys(p,["version","requestId","observedAt","planEtag","demandRevision","allowed","disposition","newBootAdoptionVerified"])&&
+    p.version===1&&p.requestId===request.requestId&&fresh(p.observedAt,now())&&p.planEtag===(plan?.etag??null)&&
+    p.demandRevision===d.revision&&d.activeOwnerDemand===true&&p.allowed===true&&typeof p.newBootAdoptionVerified==="boolean"&&
     (open&&p.disposition==="stable-open"||paused&&["pair-paused","adopted-new-boot"].includes(p.disposition))&&
     (!["open","ready"].includes(action)||p.newBootAdoptionVerified===true&&(open||p.disposition==="adopted-new-boot"));
   },
@@ -269,7 +272,8 @@ export function createVaultIdleIO({env=process.env,bucket,stateKey,stateFetch=fe
    return {provider,gate,local:localStatus};
   },
   async freezeRole(role,expected,attemptId){
-   await assertOwner();need(keys(expected,["bootId","epochId","revision"])&&match(expected.bootId,HEX)&&match(expected.epochId,HEX)&&int(expected.revision)&&match(attemptId,HEX),"vault-idle-freeze-invalid");
+   await assertOwner();need(keys(expected,["bootId","epochId","revision"])&&match(expected.bootId,HEX)&&
+    match(expected.epochId,HEX)&&int(expected.revision)&&match(attemptId,HEX),"vault-idle-freeze-invalid");
    return boundedJson(await custody(role,"/freeze","POST",{version:1,service:role,...expected,attemptId}));
   },
   readFreezeReceipt:(role,attemptId)=>{need(match(attemptId,HEX),"vault-idle-attempt-invalid");return custodyRecord(role,"/freeze-receipt/"+attemptId,{missing:true});},

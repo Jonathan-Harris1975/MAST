@@ -108,7 +108,8 @@ function validThawReceipt(v,p,role,now){
   v.epochId===x.epochId&&v.newBootId===x.bootId&&v.newEpochId===p.attemptId&&v.frozenRevision===x.initialRevision+1&&v.openedRevision===x.initialRevision+2&&
   Number.isFinite(time(v.openedAt))&&time(v.openedAt)>=time(p.createdAt)&&time(v.openedAt)<=now+5000;
 }
-const claimKeys=["version","role","attemptId","claimId","serviceId","deploymentId","instanceId","releaseHash","manifestDigest","providerEpochHash","bootId","epochId","gateRevision","demandRevision","claimedAt"];
+const claimKeys=["version","role","attemptId","claimId","serviceId","deploymentId","instanceId","releaseHash","manifestDigest",
+ "providerEpochHash","bootId","epochId","gateRevision","demandRevision","claimedAt"];
 function validClaim(c,p,role,now){
  const x=p.identities[role];
  return keys(c,claimKeys)&&c.version===1&&c.role===role&&c.attemptId===p.attemptId&&match(c.claimId,HEX)&&
@@ -118,7 +119,8 @@ function validClaim(c,p,role,now){
 const pauseKeys=["version","role","attemptId","claimId","serviceId","deploymentId","releaseHash","manifestDigest","oldInstanceId","oldEpochHash",
  "bootId","epochId","gateRevision","demandRevision","pausedAt","providerEpochHash","activeInstances","privateVerified","observedAt"];
 function validPauseReceipt(r,c,now){
- return keys(r,pauseKeys)&&r.version===1&&["role","attemptId","claimId","serviceId","deploymentId","releaseHash","manifestDigest","bootId","epochId","gateRevision","demandRevision"].every(k=>r[k]===c[k])&&
+ return keys(r,pauseKeys)&&r.version===1&&
+  ["role","attemptId","claimId","serviceId","deploymentId","releaseHash","manifestDigest","bootId","epochId","gateRevision","demandRevision"].every(k=>r[k]===c[k])&&
   r.oldInstanceId===c.instanceId&&r.oldEpochHash===c.providerEpochHash&&match(r.providerEpochHash,HASH)&&r.providerEpochHash!==c.providerEpochHash&&
   r.activeInstances===0&&r.privateVerified===true&&fresh(r.observedAt,now)&&Number.isFinite(time(r.pausedAt))&&time(r.pausedAt)>=time(c.claimedAt)&&
   time(r.pausedAt)<=time(r.observedAt)+5000;
