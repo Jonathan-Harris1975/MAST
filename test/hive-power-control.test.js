@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { advanceHivePower, hiveIdleObservation, HIVE_IDLE_COOLDOWN_MS, hiveScheduleHold,
-  unresolvedHiveWake, verifyHiveRelease, validHivePowerGate } from "../src/hive-power-control.js";
+  unresolvedHiveWake, verifyHiveRelease, validHivePowerGate, hiveRolloutSelection } from "../src/hive-power-control.js";
 
 const uuid=n=>String(n).repeat(8)+"-"+String(n).repeat(4)+"-"+String(n).repeat(4)+"-"+String(n).repeat(4)+"-"+String(n).repeat(12);
 const serviceId=uuid(1),deploymentId=uuid(2),instanceId=uuid(3),newInstanceId=uuid(4);
@@ -19,10 +19,10 @@ const provider=(status="HEALTHY",instance=instanceId,latest=deploymentId)=>({
 });
 const boot=(id=bootId)=>({ok:true,version:1,bootId:id,workCustodyEnabled:true,paidAuthorityInactive:true});
 function fixture({gate=prior,providerState=provider(),bootState=boot(),proof=evidence,owner=true,
-  hold=()=>null,ready=true,fail=null,wake=true}={}){
+  hold=()=>null,ready=true,fail=null,wake=true,expected=expectedRelease}={}){
  let g={...gate},state=providerState,configuredBoot=bootState,clock=at;
  let reads=0;const actions=[];
- const io={serviceId,expectedRelease,now:()=>clock,async status(){return g;},
+ const io={serviceId,expectedRelease:expected,now:()=>clock,async status(){return g;},
    async assertOwner(){if(!owner)throw Error("wrong-owner");},
    async provider(){reads++;return typeof state==="function"?state(reads):state;},
    async releaseProof(){return proof;},async boot(){return configuredBoot;},async ready(){return ready;},
@@ -37,6 +37,11 @@ function fixture({gate=prior,providerState=provider(),bootState=boot(),proof=evi
      if(action==="pause")next.state="pause_claimed";
      if(action==="paused")Object.assign(next,{state:"paused",pausedAt:body.pausedAt});
      if(action==="resume")next.state="resume_claimed";
+     if(action==="prepare-rollout")Object.assign(next,{state:"rollout_frozen",drainToken:body.drainToken});
+     if(action==="commit-rollout")next.state="rollout_committed";
+     if(action==="cancel-rollout")Object.assign(next,{state:"admitting",drainToken:null});
+     if(action==="rebind-rollout")Object.assign(next,{state:"admitting",drainToken:null,
+       bootId:body.newBootId,instanceId:body.newInstanceId,deploymentId:body.newDeploymentId,releaseHash:body.newReleaseHash});
      if(action==="reopen")Object.assign(next,{state:"admitting",bootId:body.newBootId,instanceId:body.newInstanceId,
        drainToken:null,pausedAt:null});
      g=next;
@@ -181,4 +186,115 @@ test("unknown or expired unverified wake demand blocks idle; exact healthy recei
  assert.equal(unresolvedHiveWake(request,receipt,at),false);
  assert.equal(unresolvedHiveWake({...request,value:{...value,service:"other"}},receipt,at),true);
  assert.equal(unresolvedHiveWake(request,{...receipt,value:{...receipt.value,state:"unknown"}},at),true);
+});
+
+const rolloutId="e".repeat(32);
+const roll=phase=>({enabled:true,id:rolloutId,phase});
+const rolloutFrozen={...prior,state:"rollout_frozen",revision:8,drainToken:rolloutId};
+const rolloutCommitted={...rolloutFrozen,state:"rollout_committed",revision:9};
+const nextDeployment=uuid(8),nextHash="9".repeat(64);
+const nextProof={serviceId,deploymentId:nextDeployment,releaseHash:nextHash};
+const nextExpected={deploymentId:nextDeployment,releaseHash:nextHash};
+const nextProvider=(instance=newInstanceId)=>({
+ service:{id:serviceId,status:"HEALTHY",active_deployment_id:nextDeployment,latest_deployment_id:nextDeployment},
+ instances:{offset:0,count:1,instances:[{id:instance,service_id:serviceId,xyz_deployment_id:nextDeployment,status:"HEALTHY"}]},
+});
+test("owner rollout requires exact explicit phase/token and leaves ordinary idle power disabled",async()=>{
+ assert.equal(hiveRolloutSelection({}),null);
+ assert.equal(hiveRolloutSelection({HIVE_POWER_ROLLOUT_ENABLED:"false"}),null);
+ assert.notEqual(hiveRolloutSelection({HIVE_POWER_ROLLOUT_ENABLED:"typo"}),null);
+ assert.deepEqual(hiveRolloutSelection({HIVE_POWER_ROLLOUT_ENABLED:"true",HIVE_POWER_ROLLOUT_ID:rolloutId,
+   HIVE_POWER_ROLLOUT_PHASE:"prepare"}),roll("prepare"));
+ for(const selection of [hiveRolloutSelection({HIVE_POWER_ROLLOUT_ENABLED:"typo"}),
+   {enabled:false,id:rolloutId,phase:"prepare"},roll("automatic"),{...roll("prepare"),id:"invalid"}]){
+   const f=fixture();
+   assert.equal((await advanceHivePower(f.io,{rollout:selection,pause:true,observation:matured(prior)})).state,"blocked");
+   assert.equal(f.actions.length,0);
+ }
+ const f=fixture();
+ assert.equal((await advanceHivePower(f.io,{rollout:roll("commit"),pause:true,observation:matured(prior)})).state,"healthy");
+ assert.equal(f.actions.length,0);
+});
+test("explicit prepare and commit are separate exact CAS and never submit provider mutation",async()=>{
+ const f=fixture();
+ assert.equal((await advanceHivePower(f.io,{rollout:roll("prepare")})).reason,"hive-rollout-frozen");
+ assert.equal(f.gate.state,"rollout_frozen");assert.equal(f.gate.drainToken,rolloutId);
+ assert.equal((await advanceHivePower(f.io,{rollout:roll("prepare"),wake:true})).reason,"hive-rollout-awaiting-commit-or-cancel");
+ assert.deepEqual(f.actions.map(x=>x.action),["prepare-rollout"]);
+ assert.equal((await advanceHivePower(f.io,{rollout:roll("commit")})).reason,"hive-rollout-committed-awaiting-owner-deployment");
+ assert.equal(f.gate.state,"rollout_committed");
+ assert.equal((await advanceHivePower(f.io,{rollout:roll("commit"),wake:true})).state,"starting");
+ assert.equal((await advanceHivePower(f.io,{rollout:roll("cancel")})).state,"starting");
+ assert.deepEqual(f.actions.map(x=>x.action),["prepare-rollout","commit-rollout"]);
+});
+test("active session/work or HIVE schedule/wake protects rollout prepare and commit",async()=>{
+ for(const opts of [{gate:{...prior,activeSessions:1}},{gate:{...prior,pendingWork:1}},
+  {hold:()=>"scheduled-job"},{hold:()=>"owner-wake"}]){
+   const f=fixture(opts);
+   assert.equal((await advanceHivePower(f.io,{rollout:roll("prepare")})).reason,"hive-rollout-work-protected");
+   assert.equal(f.actions.length,0);
+ }
+ const directWake=fixture();
+ assert.equal((await advanceHivePower(directWake.io,{rollout:roll("prepare"),wake:true})).reason,"hive-rollout-work-protected");
+ assert.equal(directWake.actions.length,0);
+ const directCommit=fixture({gate:rolloutFrozen});
+ assert.equal((await advanceHivePower(directCommit.io,{rollout:roll("commit"),wake:true})).state,"blocked");
+ assert.equal(directCommit.actions.length,0);
+ const held=fixture({gate:rolloutFrozen,hold:()=>"new-owner-wake"});
+ assert.equal((await advanceHivePower(held.io,{rollout:roll("commit")})).state,"blocked");
+ assert.equal(held.actions.length,0);
+ const race=fixture({providerState:n=>n===1?provider():provider("HEALTHY",instanceId,uuid(9))});
+ assert.equal((await advanceHivePower(race.io,{rollout:roll("prepare")})).reason,"hive-rollout-prepare-readback-unverified");
+ assert.equal(race.actions.length,0);
+});
+test("known-unsent cancel is explicit exact old identity and unavailable after commit",async()=>{
+ const f=fixture({gate:rolloutFrozen,hold:()=>"waiting-login"});
+ assert.equal((await advanceHivePower(f.io,{rollout:roll("cancel")})).reason,"hive-rollout-known-unsent-cancelled");
+ assert.deepEqual(f.actions.map(x=>x.action),["cancel-rollout"]);
+ const drift=fixture({gate:rolloutFrozen,bootState:boot(newBootId)});
+ assert.equal((await advanceHivePower(drift.io,{rollout:roll("cancel")})).state,"unknown");
+ assert.equal(drift.actions.length,0);
+ const committed=fixture({gate:rolloutCommitted});
+ assert.equal((await advanceHivePower(committed.io,{rollout:roll("cancel")})).state,"starting");
+ assert.equal(committed.actions.length,0);
+});
+test("durable rollout gate holds ordinary wake and idle with missing/mismatched owner flags",async()=>{
+ for(const gate of [rolloutFrozen,rolloutCommitted]){
+   assert.equal(validHivePowerGate(gate),true);
+   for(const selection of [null,{...roll("rebind"),id:"f".repeat(32)},{...roll("rebind"),enabled:false}]){
+     const f=fixture({gate});
+     assert.equal((await advanceHivePower(f.io,{rollout:selection,wake:true,pause:true})).state,"blocked");
+     assert.equal(f.actions.length,0);
+   }
+ }
+});
+test("rebind requires matching owner token, distinct actual deployment/hash/boot/instance and auth readiness",async()=>{
+ const opts={gate:rolloutCommitted,providerState:nextProvider(),bootState:boot(newBootId),proof:nextProof,expected:nextExpected};
+ const f=fixture({...opts,hold:()=>"queued-login"});
+ assert.equal((await advanceHivePower(f.io,{rollout:roll("rebind"),wake:true})).reason,"hive-rollout-new-release-rebound");
+ assert.deepEqual(f.actions.map(x=>x.action),["rebind-rollout"]);
+ assert.equal(f.gate.state,"admitting");assert.equal(f.gate.bootId,newBootId);
+ assert.equal(f.gate.deploymentId,nextDeployment);assert.equal(f.gate.releaseHash,nextHash);
+ const repeated=await advanceHivePower(f.io,{rollout:roll("rebind"),wake:true});
+ assert.equal(repeated.state,"healthy");assert.equal(f.actions.length,1);
+ for(const bad of [
+  {bootState:boot()},{providerState:nextProvider(instanceId)},{ready:false},{proof:null},
+  {proof:{...nextProof,releaseHash},expected:{...nextExpected,releaseHash}},
+  {providerState:provider("HEALTHY",newInstanceId),proof:{...evidence,releaseHash:nextHash},expected:{...expectedRelease,releaseHash:nextHash}},
+  {providerState:n=>n===1?nextProvider():provider("HEALTHY",newInstanceId)},
+ ]){
+  const g=fixture({...opts,...bad});
+  assert.notEqual((await advanceHivePower(g.io,{rollout:roll("rebind"),wake:true})).state,"healthy");
+  assert.equal(g.actions.length,0);
+ }
+});
+test("lost rollout transition responses are reconciled from durable state, never blindly replayed",async()=>{
+ const prep=fixture({fail:"prepare-rollout"});
+ assert.equal((await advanceHivePower(prep.io,{rollout:roll("prepare")})).state,"unknown");
+ assert.equal((await advanceHivePower(prep.io,{rollout:roll("prepare")})).state,"starting");
+ assert.equal(prep.actions.length,1);
+ const commit=fixture({gate:rolloutFrozen,fail:"commit-rollout"});
+ assert.equal((await advanceHivePower(commit.io,{rollout:roll("commit")})).state,"unknown");
+ assert.equal((await advanceHivePower(commit.io,{rollout:roll("commit")})).state,"starting");
+ assert.equal(commit.actions.length,1);
 });

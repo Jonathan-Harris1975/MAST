@@ -14,7 +14,7 @@ import { advanceRamsPower } from "./rams-power-control.js";
 import { createPowerLedger, soleHealthyInstance, freshWakeRequest, wakeRequestTime } from "./rams-power-ledger.js";
 import { reconcileStaleIdleBoot, idleAdmission, idleScheduleHold, jobUsesRams, completedActivityEntry, IDLE_CHECK_INTERVAL_MS, IDLE_COOLDOWN_MS } from "./rams-idle-control.js";
 import { advanceHiveWake, validHiveWakeRequest } from "./hive-wake-control.js";
-import { advanceHivePower, hiveScheduleHold, unresolvedHiveWake } from "./hive-power-control.js";
+import { advanceHivePower, hiveScheduleHold, unresolvedHiveWake, hiveRolloutSelection } from "./hive-power-control.js";
 import { advanceVaultWake, validVaultWakeReceipt } from "./vault-wake-control.js";
 import { createVaultWakeIO, vaultWakeEnabled } from "./vault-wake-io.js";
 
@@ -856,7 +856,7 @@ let hiveWakeActive = false;
 let hiveReadyObservedAt = 0;
 let hiveIdleObservationState = null;
 let hivePowerLastPollAt = 0;
-function hivePowerSelected(){return process.env.HIVE_POWER_CUSTODY_ENABLED==="true";}
+function hivePowerSelected(){return process.env.HIVE_POWER_CUSTODY_ENABLED==="true"||hiveRolloutSelection()!==null;}
 
 async function hiveWakeIO() {
   if (!sageStateEnabled() || !sageStateConfigured() || CONFIG.stateBackend !== "r2" ||
@@ -923,7 +923,7 @@ async function hiveWakeIO() {
 // read: independently verifies deployment definition/image, never transmits
 // raw provider data and cannot query an arbitrary deployment ID.
 async function hivePowerIO(io,{scheduled=false,operator=false,mailbox}={}){
-  if(!hivePowerSelected()||!hiveWakeEnabled()||process.env.HIVE_PRIVATE_MESH!=="true")
+  if(process.env.HIVE_POWER_CUSTODY_ENABLED!=="true"||!hiveWakeEnabled()||process.env.HIVE_PRIVATE_MESH!=="true")
     throw Error("hive-power-configuration-unverified");
   const bearer=envSecret("HIVE_ADMIN_BEARER_TOKEN");
   if(!bearer)throw Error("hive-power-boot-auth-unverified");
@@ -994,7 +994,8 @@ async function processGuardedHiveWake({scheduled=false,operator=false}={}) {
     if(hivePowerSelected()){
       const power=await hivePowerIO(io,{scheduled,operator,mailbox:valid?mailbox:null});
       result=await advanceHivePower(power,{wake:valid||scheduled||operator,
-        adopt:process.env.HIVE_POWER_ADOPTION_VERIFIED==="true",pause:true,observation:hiveIdleObservationState});
+        adopt:process.env.HIVE_POWER_ADOPTION_VERIFIED==="true",pause:true,observation:hiveIdleObservationState,
+        rollout:hiveRolloutSelection()});
       hiveIdleObservationState=result.observation??null;
     }else result=await advanceHiveWake(request,io);
     if(valid&&(!hivePowerSelected()||previous?.value?.requestId!==request.requestId||previous?.value?.state!=="healthy")){
