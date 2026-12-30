@@ -1,7 +1,7 @@
 // SAGE is opt-in. When selected, unknown external URLs never fall back to
 // direct Internet fetch. AIMS/RAMS and selected HIVE remain on their explicit Koyeb private mesh.
 import {hiveRolloutSelection} from "./hive-power-control.js";
-import {aimsBaseUrl,ramsBaseUrl,hiveBaseUrl,hiveHealthUrl,hiveOpsAlertUrl,DEFAULT_HIVE_BASE_URL,PRIVATE_HIVE_ORIGIN} from "./service-origins.js";
+import {aimsBaseUrl,ramsBaseUrl,hiveBaseUrl,hiveHealthUrl,hiveOpsAlertUrl,DEFAULT_HIVE_BASE_URL,isProvisionedHivePrivateOrigin} from "./service-origins.js";
 const EDGE="https://sage.jonathan-harris.online";
 const PREFIX="/v1/egress/mast/runtime";
 const ROOT="state/mast/scheduler-state.json";
@@ -38,6 +38,7 @@ function targetRoute(url,env){
 }
 export function sageRuntimeConfigured(env=process.env){
   try {
+    if(env.HIVE_PRIVATE_ROUTE)hiveBaseUrl(env);
     if(!sageRuntimeEnabled(env))return !sageStateEnabled(env)&&env.HIVE_PRIVATE_MESH!=="true";
     if(env.HIVE_PRIVATE_MESH==="true"&&!sageStateEnabled(env))return false;
     config(env);
@@ -68,6 +69,7 @@ function assertNativeHive(target,method,env){
 }
 export async function fetchThroughSage(url,options={},env=process.env,fetchImpl=fetch){
   const requested=new URL(url);
+  if(env.HIVE_PRIVATE_ROUTE)hiveBaseUrl(env);
   if((env.HIVE_POWER_CUSTODY_ENABLED==="true"||hiveRolloutSelection(env)!==null)&&requested.origin==="https://app.koyeb.com"&&
     UUID.test(env.KOYEB_SERVICE_ID_HIVE||"")&&[
       "/v1/services/"+env.KOYEB_SERVICE_ID_HIVE+"/pause",
@@ -76,6 +78,7 @@ export async function fetchThroughSage(url,options={},env=process.env,fetchImpl=
   if(env.HIVE_PRIVATE_MESH==="true"){
     const host=hiveBaseUrl(env);
     if(requested.origin===DEFAULT_HIVE_BASE_URL)throw Error("private-hive-public-fallback-denied");
+    if(isProvisionedHivePrivateOrigin(requested.origin)&&requested.origin!==host)throw Error("private-hive-unselected-origin-denied");
     if(requested.origin===host){
       if(!sageRuntimeEnabled(env)||!sageStateEnabled(env))throw Error("private-hive-sage-state-required");
       if(requested.username||requested.password||requested.hash)throw Error("private-hive-target-denied");
@@ -83,7 +86,7 @@ export async function fetchThroughSage(url,options={},env=process.env,fetchImpl=
       assertNativeHive(requested,method,env);
       if(method==="GET"&&options.body!=null||method==="POST"&&options.body!=null&&typeof options.body!=="string")throw Error("private-hive-body-denied");
     }
-  }else if(requested.origin===PRIVATE_HIVE_ORIGIN)throw Error("private-hive-not-selected");
+  }else if(isProvisionedHivePrivateOrigin(requested.origin))throw Error("private-hive-not-selected");
   if(!sageRuntimeEnabled(env)){
     // A selected Vault controller must not bypass the SAGE provider policy.
     const vaultIds=[env.MAST_KOYEB_VAULT_TRANSPORT_ID,env.MAST_KOYEB_VAULT_CRYPTO_ID].filter(id=>UUID.test(id||""));
