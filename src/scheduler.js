@@ -940,6 +940,10 @@ async function hivePowerIO(io,{scheduled=false,operator=false,mailbox}={}){
   };
   return {
     ...io, now:()=>Date.now(),hold,
+    autoResume:process.env.HIVE_POWER_AUTO_RESUME_REBIND_ENABLED==="true",
+    async autoResumeProof(){
+      try{return await hivePowerControlRequest("auto-resume-proof");}catch{return null;}
+    },
     expectedRelease:{deploymentId:cleanEnv("HIVE_POWER_APPROVED_DEPLOYMENT_ID"),
       releaseHash:cleanEnv("HIVE_POWER_APPROVED_RELEASE_HASH")},
     // SAGE reads and hashes the exact currently verified deployment only.
