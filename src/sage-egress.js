@@ -144,12 +144,16 @@ export async function hivePowerControlRequest(action,body=null,env=process.env,f
     env.HIVE_PRIVATE_MESH!=="true"||!sageRuntimeEnabled(env)||!sageStateConfigured(env))
     throw Error("hive-power-sage-required");
   const rolloutActions=new Set(["prepare-rollout","commit-rollout","cancel-rollout","rebind-rollout"]);
-  const actions=new Set(["status","release","adopt","freeze","cancel","pause","paused","resume","reopen",...rolloutActions]);
+  const automatic=["auto-resume-proof","auto-resume-rebind"].includes(action);
+  const actions=new Set(["status","release","adopt","freeze","cancel","pause","paused","resume","reopen",...rolloutActions,"auto-resume-proof","auto-resume-rebind"]);
+  if(automatic&&(env.HIVE_POWER_AUTO_RESUME_REBIND_ENABLED!=="true"||
+    env.HIVE_POWER_RELEASE_PROOF_ENABLED!=="true"||hiveRolloutSelection(env)!==null))
+    throw Error("hive-immutable-resume-not-selected");
   const rollout=rolloutActions.has(action);
   if(rollout&&(env.HIVE_POWER_ROLLOUT_ENABLED!=="true"||env.HIVE_POWER_RELEASE_PROOF_ENABLED!=="true"||
     !/^[0-9a-f]{32}$/.test(env.HIVE_POWER_ROLLOUT_ID||"")||env.HIVE_POWER_ROLLOUT_PHASE!==action.split("-")[0]||
     body?.drainToken!==env.HIVE_POWER_ROLLOUT_ID))throw Error("hive-rollout-owner-intent-unverified");
-  const readOnly=action==="status"||action==="release";
+  const readOnly=action==="status"||action==="release"||action==="auto-resume-proof";
   if(hiveRolloutSelection(env)!==null
     &&!readOnly&&!rollout)throw Error("hive-rollout-regular-power-denied");
   if(action==="release"&&env.HIVE_POWER_RELEASE_PROOF_ENABLED!=="true")
@@ -160,7 +164,7 @@ export async function hivePowerControlRequest(action,body=null,env=process.env,f
   const cfg=config(env), method=readOnly?"GET":"POST";
   const headers=new Headers({authorization:"Bearer "+cfg.token});
   if(method==="POST")headers.set("content-type","application/json");
-  if(action==="pause"||action==="resume"||action==="release"||rollout){
+  if(action==="pause"||action==="resume"||action==="release"||rollout||automatic){
     const token=String(env.KOYEB_TOKEN||"");
     if(!token.trim()||/^\{\{\s*secret\./i.test(token))throw Error("hive-power-provider-token-unverified");
     headers.set("x-sage-upstream-authorization","Bearer "+token);
@@ -168,7 +172,7 @@ export async function hivePowerControlRequest(action,body=null,env=process.env,f
   const payload=method==="POST"?JSON.stringify(body):null;
   if(payload&&Buffer.byteLength(payload)>4096)throw Error("hive-power-control-body-limit");
   const result=await fetchImpl(cfg.edge+PREFIX+"/hive-power/"+action,{method,headers,redirect:"error",
-    signal:AbortSignal.timeout(30000),...(payload===null?{}:{body:payload})});
+    signal:AbortSignal.timeout(automatic?40000:30000),...(payload===null?{}:{body:payload})});
   if(result.status!==200)throw Error("hive-power-control-outcome-unverified");
   const text=await result.text();
   if(Buffer.byteLength(text)>4096)throw Error("hive-power-control-response-limit");
