@@ -14,7 +14,7 @@ import { advanceRamsPower } from "./rams-power-control.js";
 import { createPowerLedger, soleHealthyInstance, freshWakeRequest, wakeRequestTime } from "./rams-power-ledger.js";
 import { reconcileStaleIdleBoot, idleAdmission, idleScheduleHold, jobUsesRams, completedActivityEntry, IDLE_CHECK_INTERVAL_MS, IDLE_COOLDOWN_MS } from "./rams-idle-control.js";
 import { advanceHiveWake, validHiveWakeRequest } from "./hive-wake-control.js";
-import { advanceHivePower, hiveScheduleHold, unresolvedHiveWake, hiveRolloutSelection } from "./hive-power-control.js";
+import { advanceHivePower, hiveScheduleHold, unresolvedHiveWake, hiveRolloutSelection, hiveIdlePauseEnabled } from "./hive-power-control.js";
 import { advanceVaultWake, validVaultWakeReceipt } from "./vault-wake-control.js";
 import { createVaultWakeIO, vaultWakeEnabled } from "./vault-wake-io.js";
 
@@ -994,7 +994,7 @@ async function processGuardedHiveWake({scheduled=false,operator=false}={}) {
     if(hivePowerSelected()){
       const power=await hivePowerIO(io,{scheduled,operator,mailbox:valid?mailbox:null});
       result=await advanceHivePower(power,{wake:valid||scheduled||operator,
-        adopt:process.env.HIVE_POWER_ADOPTION_VERIFIED==="true",pause:true,observation:hiveIdleObservationState,
+        adopt:process.env.HIVE_POWER_ADOPTION_VERIFIED==="true",pause:hiveIdlePauseEnabled(),observation:hiveIdleObservationState,
         rollout:hiveRolloutSelection()});
       hiveIdleObservationState=result.observation??null;
     }else result=await advanceHiveWake(request,io);
