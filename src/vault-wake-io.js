@@ -16,7 +16,7 @@ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const condition=record=>record?{IfMatch:record.etag}:{IfNoneMatch:"*"};
 export const vaultWakeEnabled=(env=process.env)=>env.MAST_VAULT_WAKE_ENABLED==="true";
 
-export function createVaultWakeIO({env=process.env,client,bucket,stateKey,providerFetch,privateFetch=fetch,roleFetch=fetch,now=Date.now}){
+export function createVaultWakeIO({env=process.env,client,bucket,stateKey,providerFetch,privateFetch=fetch,roleFetch=fetch,now=Date.now,authorizeMutation,adoptBoot,verifyAdoptedBoot}){
   if(!vaultWakeEnabled(env)||env.MAST_VAULT_PRIVATE_READINESS_VERIFIED!=="true"||
       env.MAST_SAGE_STATE_ENABLED!=="true"||env.MAST_SAGE_RUNTIME_ENABLED!=="true"||
       bucket!=="metasystem"||stateKey!==VAULT_WAKE_ROOT||!client||typeof providerFetch!=="function")
@@ -28,6 +28,10 @@ export function createVaultWakeIO({env=process.env,client,bucket,stateKey,provid
       Object.values(ids).some(x=>[env.KOYEB_SERVICE_ID_AIMS,env.KOYEB_SERVICE_ID_RAMS,env.KOYEB_SERVICE_ID_HIVE].includes(x)))
     throw Error("vault-identity-unverified");
   const immutableRelease=env.MAST_VAULT_IMMUTABLE_WAKE_ENABLED==="true";
+  const idleSelected=env.MAST_VAULT_IDLE_ENABLED==="true";
+  if(idleSelected&&(!immutableRelease||typeof authorizeMutation!=="function"||typeof adoptBoot!=="function"||typeof verifyAdoptedBoot!=="function"))
+    throw Error("vault-idle-wake-permit-unconfigured");
+  const permit=async(request,action)=>{if(idleSelected&&await authorizeMutation(request,action)!==true)throw Error("vault-idle-wake-permit-held");};
   const manifestDigests={"vault-transport":env.MAST_VAULT_TRANSPORT_MANIFEST_DIGEST,"vault-crypto":env.MAST_VAULT_CRYPTO_MANIFEST_DIGEST};
   if(immutableRelease&&(!Object.values(manifestDigests).every(x=>/^sha256:[a-f0-9]{64}$/.test(x||""))||
     new Set(Object.values(manifestDigests)).size!==2))throw Error("vault-role-release-pins-unverified");
@@ -109,16 +113,27 @@ export function createVaultWakeIO({env=process.env,client,bucket,stateKey,provid
     return JSON.parse(Buffer.concat(chunks).toString("utf8"));
   };
   return {
-    now,serviceIds:ids,assertOwner,assertCurrent,immutableRelease,
+    now,serviceIds:ids,assertOwner,assertCurrent,immutableRelease,durableAdoption:idleSelected,
+    async adoptBoot(role,request,identity,localEvidence){
+      if(!idleSelected)throw Error("vault-idle-adoption-disabled");
+      roleCheck(role);await assertCurrent(request);await assertOwner();await permit(request,"adopt");
+      return adoptBoot(role,request,identity,localEvidence);
+    },
+    async verifyAdoptedBoot(role,request,identity,epochId){
+      if(!idleSelected)return false;
+      roleCheck(role);await assertCurrent(request);await assertOwner();await permit(request,"open");
+      return verifyAdoptedBoot(role,identity,epochId);
+    },
     async readRequest(){pinned=await mailbox();return pinned?.request??null;},
     readReceipt:request=>read(vaultWakeKeys.receipt(request.requestId)),
     async writeReceipt(request,value,prior){
       await assertCurrent(request);
       if(!validVaultWakeReceipt(value,request,now()))throw Error("vault-pair-receipt-invalid");
+      await permit(request,value.state==="ready"?"ready":"receipt");
       await write(vaultWakeKeys.receipt(request.requestId),value,condition(prior));
     },
     readIntent:role=>read(vaultWakeKeys.intent(role)),
-    async writeIntent(role,value,cas){await assertCurrent(pinned.request);await write(vaultWakeKeys.intent(role),value,cas);},
+    async writeIntent(role,value,cas){await assertCurrent(pinned.request);await permit(pinned.request,"intent");await write(vaultWakeKeys.intent(role),value,cas);},
     async recordServiceReceipt(role,request,identity,phase){
       await assertCurrent(request);
       const key=vaultWakeKeys.serviceReceipt(request.requestId,role),prior=await read(key);
@@ -127,6 +142,7 @@ export function createVaultWakeIO({env=process.env,client,bucket,stateKey,provid
       if(prior?.value.phase==="open"&&phase!=="open")throw Error("vault-service-admission-regression");
       const receipt={version:1,service:role,requestId:request.requestId,observedAt:new Date(now()).toISOString(),
         phase,identity,providerPauseSafe:false};
+      await permit(request,phase==="open"?"open-service-receipt":"service-receipt");
       await write(key,receipt,condition(prior));
     },
     async provider(role){
@@ -137,7 +153,7 @@ export function createVaultWakeIO({env=process.env,client,bucket,stateKey,provid
       return {service:payload.service,instances:await instances(id)};
     },
     async resume(role,request){
-      roleCheck(role);await assertCurrent(request);await assertOwner();
+      roleCheck(role);await assertCurrent(request);await assertOwner();await permit(request,"resume");
       if(immutableRelease)return (await vaultRoleReleaseRequest(role,"resume",request.requestId,env,roleFetch)).ok;
       return (await api("https://app.koyeb.com/v1/services/"+ids[role]+"/resume","POST",request.requestId)).ok;
     },
@@ -163,11 +179,11 @@ export function createVaultWakeIO({env=process.env,client,bucket,stateKey,provid
     // Future exact crypto→transport authenticated no-data proof contract.
     // The staged runtime guard does NOT implement it yet; a missing or malformed
     // response cannot permit open/ready. A separate acceptance gate is required.
-    provePair:(request,identities)=>privateCall("vault-crypto","/admin/lifecycle/pair-readiness","POST",{
-      requestId:request.requestId,transportBootId:identities.transport.bootId,cryptoBootId:identities.crypto.bootId}),
+    async provePair(request,identities){await permit(request,"pair-proof");return privateCall("vault-crypto","/admin/lifecycle/pair-readiness","POST",{
+      requestId:request.requestId,transportBootId:identities.transport.bootId,cryptoBootId:identities.crypto.bootId});},
     verifyTransportProof:(_request,_identities,proof)=>privateCall("vault-transport","/admin/lifecycle/pair-proof/"+proof.proofId),
     async open(role,body){
-      await assertCurrent(pinned.request);await assertOwner();
+      await assertCurrent(pinned.request);await assertOwner();await permit(pinned.request,"open");
       const reply=await privateCall(role,"/admin/lifecycle/open","POST",body);
       return reply?.schema==="vault-lifecycle/v1"&&reply.service===role&&reply.boot_id===body.boot_id&&
         reply.intent_id===body.intent_id&&reply.admission==="open"&&reply.provider_pause_safe===false;

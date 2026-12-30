@@ -330,3 +330,14 @@ test("immutable IO separately pins two distinct role digests, unchanged legacy d
  assert.equal(createVaultWakeIO({...args,env:{...env,MAST_VAULT_IMMUTABLE_WAKE_ENABLED:"true",
   MAST_VAULT_TRANSPORT_MANIFEST_DIGEST:digest,MAST_VAULT_CRYPTO_MANIFEST_DIGEST:"sha256:"+"b".repeat(64)}}).immutableRelease,true);
 });
+
+test("durable new-boot custody adoption completes BOTH roles before any local open, epoch not owner request",async()=>{
+ const f=fake(),epochs={[roles[0]]:"1".repeat(32),[roles[1]]:"2".repeat(32)};
+ f.io.durableAdoption=true;f.io.adoptBoot=async(role,req,identity,local)=>{f.trace.push("adopt:"+role);assert.equal(local.phase,"boot_closed");return {epochId:epochs[role]};};
+ f.io.verifyAdoptedBoot=async(role,req,identity,epoch)=>{f.trace.push("gate:"+role);assert.equal(epoch,epochs[role]);return true;};
+ const old=f.io.open;f.io.open=async(role,body)=>{assert.equal(body.intent_id,epochs[role]);return old(role,body);};
+ assert.equal((await advanceVaultWake(request(),f.io)).state,"ready");assert.ok(f.trace.indexOf("transport-proof")<f.trace.indexOf("adopt:"+roles[0]));
+ assert.ok(f.trace.indexOf("adopt:"+roles[1])<f.trace.indexOf("open:"+roles[0]));
+ const held=fake();held.io.durableAdoption=true;held.io.adoptBoot=async role=>role===roles[0]?{epochId:epochs[role]}:null;held.io.verifyAdoptedBoot=async()=>true;
+ assert.equal((await advanceVaultWake(request(),held.io)).state,"unknown");assert.equal(held.trace.some(x=>x.startsWith("open:")),false);
+});

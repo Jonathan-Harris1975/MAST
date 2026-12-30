@@ -163,6 +163,23 @@ export async function advanceVaultWake(request,io){
   const proof=pairProof(await io.provePair(request,identities),request,identities.transport,identities.crypto,now());
   if(!proof||!transportProof(await io.verifyTransportProof(request,identities,proof),request,identities,proof,now()))
     return out("blocked","vault-private-pair-proof-unverified",identities);
+  // New role boots must be durably adopted in SAGE before EITHER local
+  // admission opens. A verified no-data pair alone is not work authority.
+  const adopted=new Map();
+  if(io.durableAdoption===true){
+    if(typeof io.adoptBoot!=="function"||typeof io.verifyAdoptedBoot!=="function")
+      return out("blocked","vault-admission-open-unverified",identities);
+    for(const [role,item] of [["vault-transport",transport],["vault-crypto",crypto]]){
+      await io.assertCurrent(request);await io.assertOwner();
+      const current=providerObserved(await io.provider(role),role,io.serviceIds[role]),local=localRecord(await io.local(role),role);
+      if(current.state!=="healthy"||!local||!same({...current.identity,bootId:local.boot_id},item.identity))
+        return out("blocked","vault-private-identity-changed",identities);
+      let receipt;try{receipt=await io.adoptBoot(role,request,item.identity,local);}catch{return out("unknown","vault-admission-open-unverified",identities);}
+      if(!exact(receipt,["epochId"])||!HEX.test(receipt.epochId)||local.admission==="open"&&local.intent_id!==receipt.epochId)
+        return out("unknown","vault-admission-open-unverified",identities);
+      adopted.set(role,receipt.epochId);
+    }
+  }
   // Re-observe exact provider deployment + instance and boot after the proof,
   // then open a previously boot-closed lane under the exact attempt. Never
   // reopen someone else's drain. Opening is independently idempotent per boot.
@@ -172,14 +189,17 @@ export async function advanceVaultWake(request,io){
     const local=localRecord(await io.local(role),role);
     if(current.state!=="healthy"||!local||!same({...current.identity,bootId:local.boot_id},item.identity))
       return out("blocked","vault-private-identity-changed",identities);
+    const epoch=io.durableAdoption===true?adopted.get(role):request.requestId;
+    if(io.durableAdoption===true&&await io.verifyAdoptedBoot(role,request,item.identity,epoch)!==true)
+      return out("unknown","vault-admission-open-unverified",identities);
     if(local.admission==="closed"){
       await io.assertCurrent(request);
-      if(await io.open(role,{boot_id:local.boot_id,intent_id:request.requestId})!==true)
+      if(await io.open(role,{boot_id:local.boot_id,intent_id:epoch})!==true)
         return out("unknown","vault-admission-open-unverified",identities);
     }
     const after=localRecord(await io.local(role),role);
     if(!after||after.boot_id!==local.boot_id||after.admission!=="open"||
-      (local.admission==="closed"&&after.intent_id!==request.requestId))return out("unknown","vault-admission-readback-unverified",identities);
+      ((local.admission==="closed"||io.durableAdoption===true)&&after.intent_id!==epoch))return out("unknown","vault-admission-readback-unverified",identities);
     await io.recordServiceReceipt(role,request,item.identity,"open");
   }
   // Verify both exact boots still open after both independent open operations.
@@ -187,7 +207,8 @@ export async function advanceVaultWake(request,io){
     const current=providerObserved(await io.provider(role),role,io.serviceIds[role]);
     const local=localRecord(await io.local(role),role);
     if(current.state!=="healthy"||!local||local.admission!=="open"||
-       !same({...current.identity,bootId:local.boot_id},item.identity))
+       !same({...current.identity,bootId:local.boot_id},item.identity)||
+       io.durableAdoption===true&&(local.intent_id!==adopted.get(role)||await io.verifyAdoptedBoot(role,request,item.identity,adopted.get(role))!==true))
       return out("blocked","vault-private-identity-changed",identities);
   }
   await io.assertCurrent(request);await io.assertOwner();
