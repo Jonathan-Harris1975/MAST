@@ -128,10 +128,10 @@ async function warmProof(io,provider,release) {
   return {bootId:boot.bootId,deploymentId:release.deploymentId,
     instanceId:provider.instances.instances[0].id,releaseHash:release.releaseHash};
 }
-async function readProvider(io) {
+async function readProvider(io,gate=null) {
   const provider=await io.provider();
   const evidence=await io.releaseProof(provider);
-  const release=verifyHiveRelease(provider,io.serviceId,io.expectedRelease,evidence);
+  const release=verifyHiveRelease(provider,io.serviceId,io.autoResume===true&&gate&&gate.state!=="observing"&&!ROLLOUT_STATES.has(gate.state)?gate:io.expectedRelease,evidence);
   return {provider,release,observed:verifiedHiveProvider(provider.service,provider.instances,io.serviceId)};
 }
 
@@ -221,6 +221,36 @@ async function advanceHiveRollout(io,gate,current,rollout,wake){
   return hold("healthy","hive-rollout-new-release-rebound");
 }
 
+// The provider-issued deployment ID changes on a Docker-backed resume.
+// Only the exact consumed claim can reopen via the independently verified
+// immutable-image proof. Do not send any additional provider power request.
+async function autoProof(io,gate,provider){
+  if(typeof io.autoResumeProof!=="function" ||
+    verifiedHiveProvider(provider.service,provider.instances,io.serviceId).state!=="healthy")return null;
+  const evidence=await io.autoResumeProof();
+  if(!keys(evidence,["serviceId","deploymentId","releaseHash"])||
+    evidence.deploymentId===gate.deploymentId||evidence.releaseHash===gate.releaseHash)return null;
+  const release=verifyHiveRelease(provider,io.serviceId,evidence,evidence);
+  const proof=release&&await warmProof(io,provider,release);
+  return proof&&proof.bootId!==gate.bootId&&proof.instanceId!==gate.instanceId?proof:null;
+}
+async function automaticResume(io,gate,current){
+  const hold=(state,reason)=>response(state,reason,{observation:null});
+  const first=await autoProof(io,gate,current.provider);
+  if(!first)return hold("starting","hive-immutable-resume-proof-unverified");
+  await io.assertOwner();
+  const second=await autoProof(io,gate,await io.provider());
+  const latest=await io.status();
+  if(!second||!sameIdentity(first,second)||!validHivePowerGate(latest)||latest.state!=="resume_claimed"||
+    latest.revision!==gate.revision||!sameDrain(latest,gate)||latest.pausedAt!==gate.pausedAt||!zero(latest))
+    return hold("unknown","hive-immutable-resume-readback-unverified");
+  const rebound=await io.action("auto-resume-rebind",{...drain(gate),pausedAt:gate.pausedAt,
+    newBootId:first.bootId,newInstanceId:first.instanceId,newDeploymentId:first.deploymentId,newReleaseHash:first.releaseHash});
+  if(!exactNext(gate,rebound,"admitting",a=>sameIdentity(a,first)&&zero(a)))
+    return hold("unknown","hive-immutable-resume-rebind-unverified");
+  return hold("healthy","hive-immutable-resume-rebound");
+}
+
 // All writes are distinct CAS transitions on SAGE. A failed/ambiguous mutation
 // returns unknown and is never retried in this call or reconstructed as unsent.
 export async function advanceHivePower(io,{wake=false,adopt=false,pause=false,observation=null,rollout=null}={}) {
@@ -234,9 +264,11 @@ export async function advanceHivePower(io,{wake=false,adopt=false,pause=false,ob
       return response("blocked","hive-rollout-owner-intent-unverified",{observation:null});
     if(rollout!==null&&!validRollout(rollout))
       return response("blocked","hive-rollout-owner-intent-unverified",{observation:null});
-    const current=await readProvider(io);
+    const current=await readProvider(io,rollout===null?gate:null);
     if(rollout!==null||ROLLOUT_STATES.has(gate.state))
       return await advanceHiveRollout(io,gate,current,rollout,wake);
+    if (!current.release && io.autoResume===true && gate.state==="resume_claimed" && zero(gate))
+      return await automaticResume(io,gate,current);
     if (!current.release) return response("unknown","hive-provider-release-proof-unavailable",{observation:null});
     const {provider,release,observed}=current;
     const now=io.now();
@@ -269,7 +301,7 @@ export async function advanceHivePower(io,{wake=false,adopt=false,pause=false,ob
       // Reread provider/boot, exclusive owner, gate and every schedule/wake
       // hold after freezing. No POST if rollout or accepted demand changed.
       await io.assertOwner();
-      const stable=await readProvider(io);
+      const stable=await readProvider(io,gate);
       const stableProof=stable.release && await warmProof(io,stable.provider,stable.release);
       const status=await io.status();
       if (!validHivePowerGate(status) || status.state!=="frozen" || status.revision!==frozen.revision ||
@@ -306,7 +338,7 @@ export async function advanceHivePower(io,{wake=false,adopt=false,pause=false,ob
       // The exact valid wake demand and provider epoch are reread immediately
       // before SAGE's independent one-use resume claim.
       if (!await io.wakeStillRequested()) return response("paused","hive-wake-unverified",{observation:null});
-      const stable=await readProvider(io);
+      const stable=await readProvider(io,gate);
       const latest=await io.status();
       if (!stable.release || stable.release.releaseHash!==gate.releaseHash || stable.observed.state!=="paused" ||
         stable.observed.deploymentId!==gate.deploymentId || stable.observed.pausedAt!==gate.pausedAt ||
@@ -323,7 +355,7 @@ export async function advanceHivePower(io,{wake=false,adopt=false,pause=false,ob
         proof.deploymentId!==gate.deploymentId || proof.releaseHash!==gate.releaseHash)
         return response("starting","hive-new-boot-unverified",{observation:null});
       await io.assertOwner();
-      const stable=await readProvider(io);
+      const stable=await readProvider(io,gate);
       const second=stable.release && await warmProof(io,stable.provider,stable.release);
       const latest=await io.status();
       if (!second || !sameIdentity(proof,second) || !validHivePowerGate(latest) ||

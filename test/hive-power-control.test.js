@@ -19,13 +19,13 @@ const provider=(status="HEALTHY",instance=instanceId,latest=deploymentId)=>({
 });
 const boot=(id=bootId)=>({ok:true,version:1,bootId:id,workCustodyEnabled:true,paidAuthorityInactive:true});
 function fixture({gate=prior,providerState=provider(),bootState=boot(),proof=evidence,owner=true,
-  hold=()=>null,ready=true,fail=null,wake=true,expected=expectedRelease}={}){
+  hold=()=>null,ready=true,fail=null,wake=true,expected=expectedRelease,autoResume=false,autoProof=null}={}){
  let g={...gate},state=providerState,configuredBoot=bootState,clock=at;
  let reads=0;const actions=[];
  const io={serviceId,expectedRelease:expected,now:()=>clock,async status(){return g;},
    async assertOwner(){if(!owner)throw Error("wrong-owner");},
    async provider(){reads++;return typeof state==="function"?state(reads):state;},
-   async releaseProof(){return proof;},async boot(){return configuredBoot;},async ready(){return ready;},
+   autoResume,async autoResumeProof(){return typeof autoProof==="function"?autoProof():autoProof;},async releaseProof(){return typeof proof==="function"?proof():proof;},async boot(){return configuredBoot;},async ready(){return ready;},
    async hold(){return hold(actions);},async wakeStillRequested(){return wake;},
    async action(action,body){
      assert.equal(body.revision,g.revision);
@@ -40,7 +40,7 @@ function fixture({gate=prior,providerState=provider(),bootState=boot(),proof=evi
      if(action==="prepare-rollout")Object.assign(next,{state:"rollout_frozen",drainToken:body.drainToken});
      if(action==="commit-rollout")next.state="rollout_committed";
      if(action==="cancel-rollout")Object.assign(next,{state:"admitting",drainToken:null});
-     if(action==="rebind-rollout")Object.assign(next,{state:"admitting",drainToken:null,
+     if(action==="rebind-rollout"||action==="auto-resume-rebind")Object.assign(next,{state:"admitting",drainToken:null,pausedAt:null,
        bootId:body.newBootId,instanceId:body.newInstanceId,deploymentId:body.newDeploymentId,releaseHash:body.newReleaseHash});
      if(action==="reopen")Object.assign(next,{state:"admitting",bootId:body.newBootId,instanceId:body.newInstanceId,
        drainToken:null,pausedAt:null});
@@ -315,4 +315,41 @@ test("lost rollout transition responses are reconciled from durable state, never
  assert.equal((await advanceHivePower(commit.io,{rollout:roll("commit")})).state,"unknown");
  assert.equal((await advanceHivePower(commit.io,{rollout:roll("commit")})).state,"starting");
  assert.equal(commit.actions.length,1);
+});
+
+const successor=(id,instance)=>({
+ service:{id:serviceId,status:"HEALTHY",active_deployment_id:id,latest_deployment_id:id,paused_at:pausedAt},
+ instances:{offset:0,count:1,instances:[{id:instance,service_id:serviceId,xyz_deployment_id:id,status:"HEALTHY"}]}
+});
+test("automatic pinned-image resume follows verified durable identity through two successive deployments",async()=>{
+ const id=uuid(5),h="e".repeat(64);
+ let exact=null,auto={serviceId,deploymentId:id,releaseHash:h};
+ const f=fixture({gate:resumed,providerState:successor(id,newInstanceId),bootState:boot(newBootId),
+  proof:()=>exact,autoResume:true,autoProof:()=>auto});
+ assert.equal((await advanceHivePower(f.io,{wake:true})).state,"healthy");
+ assert.equal(f.gate.deploymentId,id);
+ exact=auto;
+ assert.equal((await advanceHivePower(f.io,{wake:true})).state,"healthy");
+ const id2=uuid(6),h2="f".repeat(64),b2="e".repeat(32),i2=uuid(7);
+ f.setGate({...f.gate,state:"resume_claimed",revision:f.gate.revision+4,drainToken:"a".repeat(32),pausedAt});
+ f.setProvider(successor(id2,i2));f.setBoot(boot(b2));exact=null;auto={serviceId,deploymentId:id2,releaseHash:h2};
+ assert.equal((await advanceHivePower(f.io,{wake:true})).state,"healthy");
+ assert.equal(f.gate.deploymentId,id2);
+ exact=auto;
+ assert.equal((await advanceHivePower(f.io,{wake:true})).state,"healthy");
+ assert.deepEqual(f.actions.map(x=>x.action),["auto-resume-rebind","auto-resume-rebind"]);
+});
+test("no automatic rebind for missing proof, mismatched provider, old boot, disabled flag or ambiguous result",async()=>{
+ const id=uuid(5),h="e".repeat(64),auto={serviceId,deploymentId:id,releaseHash:h};
+ for(const overrides of [{autoProof:null},{autoProof:{...auto,deploymentId:uuid(9)}},{bootState:boot()},
+  {autoResume:false},{ready:false},{gate:{...resumed,activeSessions:1}}]){
+  const f=fixture({gate:resumed,providerState:successor(id,newInstanceId),bootState:boot(newBootId),
+   proof:null,autoResume:true,autoProof:auto,...overrides});
+  assert.notEqual((await advanceHivePower(f.io,{wake:true})).state,"healthy");assert.equal(f.actions.length,0);
+ }
+ const lost=fixture({gate:resumed,providerState:successor(id,newInstanceId),bootState:boot(newBootId),
+  proof:null,autoResume:true,autoProof:auto,fail:"auto-resume-rebind"});
+ assert.equal((await advanceHivePower(lost.io,{wake:true})).state,"unknown");
+ assert.notEqual((await advanceHivePower(lost.io,{wake:true})).state,"healthy");
+ assert.equal(lost.actions.length,1);
 });

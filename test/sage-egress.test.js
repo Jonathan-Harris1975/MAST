@@ -181,3 +181,22 @@ test("rollout adapter permits only the explicit owner phase, exact token and fix
  await assert.rejects(fetchThroughSage(old,{method:"POST"},{...selected,HIVE_POWER_CUSTODY_ENABLED:"false"},fake),/legacy-mutation-denied/);
  await assert.rejects(fetchThroughSage(old,{method:"POST"},{...invalid,HIVE_POWER_CUSTODY_ENABLED:"false"},fake),/legacy-mutation-denied/);
 });
+
+test("immutable resume adapter is narrowly scoped, default-off and denied during rollout",async()=>{
+ const origin="http://hive.liable-loreen.internal:8000";
+ const selected={...env,HIVE_PRIVATE_MESH:"true",HIVE_BASE_URL:origin,HIVE_HEALTH_URL:origin+"/livez",OPS_ALERT_WEBHOOK_URL:origin+"/v1/ops/events",HIVE_POWER_CUSTODY_ENABLED:"true",
+  HIVE_POWER_RELEASE_PROOF_ENABLED:"true",HIVE_GUARDED_WAKE_ENABLED:"true",HIVE_POWER_AUTO_RESUME_REBIND_ENABLED:"true",
+  KOYEB_SERVICE_ID_HIVE:"22222222-2222-2222-2222-222222222222",KOYEB_TOKEN:"fixture-provider-credential"};
+ const body={revision:1,drainToken:"a".repeat(32)};
+ const calls=[],fake=async(url,options)=>{calls.push({url,options});return Response.json({ok:true});};
+ await hivePowerControlRequest("auto-resume-proof",null,selected,fake);
+ await hivePowerControlRequest("auto-resume-rebind",body,selected,fake);
+ assert.deepEqual(calls.map(x=>[x.url,x.options.method]),["auto-resume-proof","auto-resume-rebind"].map((a,i)=>[selected.MAST_SAGE_EDGE_URL+"/v1/egress/mast/runtime/hive-power/"+a,i?"POST":"GET"]));
+ assert.ok(calls.every(x=>x.options.headers.get("x-sage-upstream-authorization")==="Bearer "+selected.KOYEB_TOKEN&&x.options.redirect==="error"));
+ await assert.rejects(hivePowerControlRequest("auto-resume-proof",body,selected,fake),/request-denied/);
+ await assert.rejects(hivePowerControlRequest("auto-resume-rebind",null,selected,fake),/request-denied/);
+ for(const flag of [{HIVE_POWER_AUTO_RESUME_REBIND_ENABLED:"false"},{HIVE_POWER_RELEASE_PROOF_ENABLED:"false"},{HIVE_POWER_ROLLOUT_ENABLED:"true"}]){
+  await assert.rejects(hivePowerControlRequest("auto-resume-proof",null,{...selected,...flag},fake),/not-selected/);
+ }
+ assert.equal(calls.length,2);
+});
