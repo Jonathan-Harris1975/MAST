@@ -288,7 +288,8 @@ async function main() {
   }
   const aimsApiBase = process.env.AIMS_PRIVATE_MESH === 'true'
     ? new URL(aimsBaseUrl()) : configuredBaseUrl('AIMS_BASE_URL', aimsBaseUrl());
-  const ramsBase = process.env.ECOSYSTEM_SMOKE_ALLOW_HTTP === 'true' && process.env.RAMS_PRIVATE_MESH !== 'true'
+  const productionRams = ['prod', 'production'].includes(String(process.env.APP_ENV || process.env.NODE_ENV || '').trim().toLowerCase());
+  const ramsBase = !productionRams && process.env.ECOSYSTEM_SMOKE_ALLOW_HTTP === 'true' && process.env.RAMS_PRIVATE_MESH !== 'true'
     ? configuredBaseUrl('RAMS_BASE_URL', ramsBaseUrl({}))
     : new URL(ramsBaseUrl());
   const hiveApiBase = process.env.HIVE_PRIVATE_MESH === 'true'

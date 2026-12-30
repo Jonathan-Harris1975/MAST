@@ -65,6 +65,13 @@ export const DEFAULT_RAMS_BASE_URL = "https://static-helaina-jonathanharris-6df5
 export function ramsBaseUrl(env = process.env) {
   const raw = String(env.RAMS_BASE_URL || DEFAULT_RAMS_BASE_URL).trim().replace(/\/+$/, "");
   const mesh = env.RAMS_PRIVATE_MESH === "true";
+  const production = ["production", "prod"].includes(String(env.APP_ENV || env.NODE_ENV || "").trim().toLowerCase());
+  if (production && mesh && (!env.RAMS_BASE_URL || raw !== "http://rams.static-helaina.internal:8000")) {
+    throw new Error("Production RAMS_PRIVATE_MESH requires the exact provisioned private origin");
+  }
+  if (production && !mesh && (env.RAMS_PRIVATE_MESH !== "false" || !env.RAMS_BASE_URL || raw !== DEFAULT_RAMS_BASE_URL)) {
+    throw new Error("Production RAMS requires explicit private selection or exact authorised rollback");
+  }
   if (mesh && !env.RAMS_BASE_URL) throw new Error("RAMS_PRIVATE_MESH requires RAMS_BASE_URL");
   let url;
   try { url = new URL(raw); } catch { throw new Error("RAMS_BASE_URL must be an absolute service origin"); }

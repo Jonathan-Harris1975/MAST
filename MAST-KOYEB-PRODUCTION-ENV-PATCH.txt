@@ -14,6 +14,10 @@ CRON_ADMIN_TOKEN={{ secret.CRON_ADMIN_TOKEN }}
 AIMS_BASE_URL=https://zeroth-kara-jonathanharris-3296ed37.koyeb.app
 AIMS_API_KEY={{ secret.AIMS_API_KEY }}
 RMS_API_KEY={{ secret.RMS_API_KEY }}
+# Explicitly pin RAMS to the verified Koyeb service mesh.
+RAMS_PRIVATE_MESH=true
+RAMS_BASE_URL=http://rams.static-helaina.internal:8000
+RAMS_HEALTH_URL=http://rams.static-helaina.internal:8000/livez
 AIMS_PRETRIGGER_CHECKS_ENABLED=true
 REQUEST_TIMEOUT_MS=300000
 REQUEST_RETRIES=4

@@ -6,6 +6,13 @@ import {ramsBaseUrl as standaloneBase, ensureRamsReady} from '../scripts/monthly
 const privateOrigin = 'http://rams.fixture-app.internal:8000';
 const privateEnv = {RAMS_PRIVATE_MESH:'true', RAMS_BASE_URL:privateOrigin};
 const cases = [
+  [{APP_ENV:'production'},null],
+  [{NODE_ENV:'production',RAMS_BASE_URL:DEFAULT_RAMS_BASE_URL},null],
+  [{APP_ENV:'production',RAMS_PRIVATE_MESH:'false'},null],
+  [{APP_ENV:'production',RAMS_PRIVATE_MESH:'false',RAMS_BASE_URL:'https://untrusted.example'},null],
+  [{APP_ENV:'production',RAMS_PRIVATE_MESH:'false',RAMS_BASE_URL:DEFAULT_RAMS_BASE_URL},DEFAULT_RAMS_BASE_URL],
+  [{APP_ENV:'production',...privateEnv},null],
+  [{APP_ENV:'prod',RAMS_PRIVATE_MESH:'true',RAMS_BASE_URL:'http://rams.static-helaina.internal:8000'},'http://rams.static-helaina.internal:8000'],
   [{}, DEFAULT_RAMS_BASE_URL],
   [{RAMS_BASE_URL:'https://sage.example///'}, 'https://sage.example'],
   [privateEnv,privateOrigin],
