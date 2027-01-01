@@ -1989,16 +1989,18 @@ async function reconcileMonthlyHousekeeping(job, runKey, startedAt, headers, ori
   if (!match) return null;
   const windowKey = `monthly:${match[1]}`;
   const url = new URL("/comms-hub/maintenance/status", job.url);
-  // AIMS can durably finish after the original 12-second response timeout;
-  // the POST window moved 12s -> 60s. Derive the readback budget from the
-  // job's total deadline (startedAt) instead of a fresh absolute timer, and
-  // cap the loop by wall-clock elapsed so a fast failure cannot burn a minute.
-  const readbackDeadline = startedAt.getTime() + CONFIG.requestTimeoutMs;
+  // AIMS can durably finish after the original 60-second response timeout
+  // (the POST window moved 12s -> 60s). Allow a bounded additional minute for
+  // the *read-only* exact-window receipt by deriving the budget from the job's
+  // total deadline (startedAt) instead of a fresh absolute timer, and cap the
+  // loop by wall-clock elapsed so a fast failure cannot burn unbounded time.
+  // The one-shot mutation and every terminal validation below are preserved.
+  const readbackDeadline = startedAt.getTime() + CONFIG.requestTimeoutMs + 60_000;
   const maxAttempts = 12;
+  const signal = AbortSignal.timeout(Math.max(0, readbackDeadline - Date.now()));
   try {
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       if (Date.now() >= readbackDeadline) break;
-      const signal = AbortSignal.timeout(Math.min(5_000, Math.max(0, readbackDeadline - Date.now())));
       const response = await fetchWithRetry(url, { method: "GET", headers, redirect: "error", signal },
         { ...CONFIG, requestRetries: 0, requestTimeoutMs: 5_000 });
       if (!response.ok) return null;

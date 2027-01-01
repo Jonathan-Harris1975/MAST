@@ -16,7 +16,10 @@ export function verifyOwnDeploymentHeartbeat(snapshot, expectedSha, deployedSha,
   }
   // scheduler.runDueJobs records resolveDeployedRevision(KOYEB_GIT_SHA)
   // alongside lastTickAt on each ordinary tick before persistence to R2.
-  if (!snapshot || snapshot.revision !== expectedSha || snapshot.version !== 2) {
+  // hydrateState preserves an existing v1 ledger's version; both v1 and v2
+  // carry these exact heartbeat fields. Never rewrite the durable ledger
+  // solely to make an acceptance check pass.
+  if (!snapshot || snapshot.revision !== expectedSha || ![1, 2].includes(snapshot.version)) {
     throw new Error("mast-durable-revision-unverified");
   }
   const tick = Date.parse(snapshot.lastTickAt || "");
