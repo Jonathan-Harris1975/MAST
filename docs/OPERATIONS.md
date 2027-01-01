@@ -7,15 +7,15 @@ MAST is deployed as a Worker and maintains its own scheduler loop. HIVE monitors
 
 ## Routine checks
 
-1. Confirm the Koyeb Worker deployment is healthy and HIVE's authenticated `/v1/system/repo-health?force_refresh=true` reports MAST as a healthy `background_worker` with source `r2_s3` (or `r2_public`).
+1. Confirm the Koyeb Worker deployment and its own fresh durable heartbeat are healthy. When HIVE is naturally available, its authenticated `/v1/system/repo-health?force_refresh=true` should report MAST as a healthy `background_worker` with source `r2_s3` (or `r2_public`).
 2. Confirm `lastTickAt` advances and tick lag remains bounded.
 3. Review failure streaks, duplicate-prevention count, recent results and the review queue.
 4. Keep durable R2 state and run keys intact; they provide replay protection across restarts.
 5. Use the separate R2 operator-control object for maintenance or an immediate scheduling pause.
 6. Confirm AIMS-facing jobs resolve through the configured `AIMS_BASE_URL`; operators must not maintain per-job AIMS origins.
-7. Confirm the automatic post-CI watcher observed the expected Koyeb source SHA and the mandatory Worker/API smoke completed on that exact Worker instance before accepting its retained production attestation. Check the HIVE-UI deployed-integration attestation separately for login and handoff.
+7. Confirm the automatic post-CI watcher observed the expected Koyeb source SHA, authenticated local schedule and matching fresh durable R2 heartbeat from the MAST Worker before accepting its own deployment attestation. The full ecosystem-smoke attestation remains separate; standby or unknown downstream lifecycle evidence is not GREEN / ALLOW and does not justify waking an on-demand service. Check HIVE-UI deployed-integration separately for login and handoff.
 
-Missing `KOYEB_TOKEN`, `KOYEB_SERVICE`, the expected commit SHA or the Worker's Koyeb-resident `RMS_API_KEY`/`HIVE_ADMIN_BEARER_TOKEN` fails the production watcher; no automatic `main` path silently skips verification. GitHub's `Koyeb` environment supplies the service ID and control token only. Run `node --test test/deployment-workflow-contract.test.js` for the credential-free workflow contract. Container CI also scans the built `mast:ci` image and rejects fixable High/Critical OS or library vulnerabilities while retaining the readable report.
+Missing `KOYEB_TOKEN`, `KOYEB_SERVICE`, the expected commit SHA, Koyeb-resident `CRON_ADMIN_TOKEN` or verified durable scheduler state fails the own deployment watcher; no automatic `main` path silently skips verification. The separate full ecosystem smoke also requires the Worker's Koyeb-resident `RMS_API_KEY` and `HIVE_ADMIN_BEARER_TOKEN`. GitHub's `Koyeb` environment supplies the service ID and control token only. Run `node --test test/deployment-workflow-contract.test.js` for the credential-free workflow contract. Container CI also scans the built `mast:ci` image and rejects fixable High/Critical OS or library vulnerabilities while retaining the readable report.
 
 ## Canonical AIMS cut-over
 
