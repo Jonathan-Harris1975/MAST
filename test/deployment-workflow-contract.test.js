@@ -51,18 +51,21 @@ test("production jobs use the Koyeb environment without a public MAST URL", asyn
   assert.doesNotMatch(watcher + smoke, /MAST_BASE_URL|CRON_ADMIN_TOKEN/);
 });
 
-test("exact-SHA watch and smoke gate the final attestation in order", async () => {
+test("exact-SHA watch and own durable heartbeat gate the final deployment attestation in order", async () => {
   const workflow = await readFile(WATCHER_PATH, "utf8");
   const watchIndex = workflow.indexOf("- name: Watch production deployment");
-  const smokeIndex = workflow.indexOf("- name: Run post-deployment MAST Worker/API smoke");
-  const attestationName = "Record final exact-SHA deployment and Worker/API-smoke attestation";
+  const smokeIndex = workflow.indexOf("- name: Run post-deployment MAST own-worker heartbeat smoke");
+  const attestationName = "Record final exact-SHA deployment and own-worker heartbeat attestation";
   const attestationIndex = workflow.indexOf(`- name: ${attestationName}`);
 
   assert.ok(watchIndex > 0 && smokeIndex > watchIndex && attestationIndex > smokeIndex);
   assert.match(stepBody(workflow, "Watch production deployment"), /EXPECTED_DEPLOYMENT_SHA:[\s\S]*workflow_run\.head_sha/);
   assert.match(stepBody(workflow, attestationName), /DEPLOYED_SHA:[\s\S]*workflow_run\.head_sha/);
-  assert.match(stepBody(workflow, "Run post-deployment MAST Worker/API smoke"), /EXPECTED_DEPLOYMENT_SHA:[\s\S]*workflow_run\.head_sha/);
-  assert.match(stepBody(workflow, attestationName), /production-deployment-and-worker-api-smoke-green/);
+  assert.match(stepBody(workflow, "Run post-deployment MAST own-worker heartbeat smoke"), /EXPECTED_DEPLOYMENT_SHA:[\s\S]*workflow_run\.head_sha/);
+  assert.match(stepBody(workflow, attestationName), /production-deployment-and-own-worker-heartbeat-green/);
+  assert.match(stepBody(workflow, attestationName), /'ecosystem_smoke': 'not_run'/);
+  assert.match(stepBody(workflow, attestationName), /'release_decision': 'unverified'/);
+  assert.doesNotMatch(stepBody(workflow, attestationName), /production-deployment-and-worker-api-smoke-green/);
   assert.doesNotMatch(workflow, /steps\.(?:deployment_config|smoke_config)\.outputs\.configured == 'true'/);
 });
 
@@ -86,12 +89,15 @@ test("CI scans the actual built MAST image and retains a readable report", async
 });
 
 
-test("full Production Manager smoke is dispatched with the exact deployed SHA", async () => {
+test("full Production Manager smoke remains separate and is dispatched only when durable downstream lifecycle is ready", async () => {
   const watcher = await readFile(WATCHER_PATH, "utf8");
   const smoke = await readFile(new URL("../.github/workflows/ecosystem-smoke.yml", import.meta.url), "utf8");
   const runner = await readFile(new URL("../scripts/run_koyeb_worker_smoke.sh", import.meta.url), "utf8");
 
-  assert.match(watcher, /run_koyeb_worker_smoke\.sh --skip-production-manager/);
+  assert.match(watcher, /run_koyeb_worker_smoke\.sh --own-deployment-heartbeat/);
+  assert.match(watcher, /needs\.watch\.outputs\.ecosystem_smoke_eligibility == 'ready'/);
+  assert.doesNotMatch(watcher, /run_koyeb_worker_smoke\.sh --skip-production-manager/);
+  assert.match(runner, /--own-deployment-heartbeat/);
   assert.match(watcher, /actions: write/);
   assert.match(watcher, /gh workflow run ecosystem-smoke\.yml/);
   assert.match(watcher, /-f source_sha="\$DEPLOYED_SHA"/);

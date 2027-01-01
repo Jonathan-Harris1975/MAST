@@ -30,6 +30,8 @@ jobs:
     runs-on: ubuntu-latest
     environment: Koyeb
     timeout-minutes: 20
+    outputs:
+      ecosystem_smoke_eligibility: ${{ steps.own_attestation.outputs.ecosystem_smoke_eligibility }}
     steps:
       - name: Reject superseded autonomous verification
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.expected_deployment_sha != '' }}
@@ -95,19 +97,70 @@ jobs:
           EXPECTED_DEPLOYMENT_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
           EXPECTED_DEPLOYMENT_AFTER: ${{ (github.event.workflow_run.event == 'push' && github.event.workflow_run.created_at) || '' }}
         run: python scripts/watch_koyeb_deployment.py
-      - name: Run post-deployment MAST Worker/API smoke
+      - name: Run post-deployment MAST own-worker heartbeat smoke
         run: |
           set -o pipefail
-          bash scripts/run_koyeb_worker_smoke.sh --skip-production-manager | tee worker-api-smoke.log
+          bash scripts/run_koyeb_worker_smoke.sh --own-deployment-heartbeat | tee worker-api-smoke.log
         env:
           KOYEB_TOKEN: ${{ secrets.KOYEB_TOKEN }}
           EXPECTED_DEPLOYMENT_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
-      - name: Record final exact-SHA deployment and Worker/API-smoke attestation
+      - name: Record final exact-SHA deployment and own-worker heartbeat attestation
+        id: own_attestation
         env:
           DEPLOYED_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
         run: |
-          printf '{"repository":"%s","sha":"%s","workflow_run":"%s","service":"MAST","status":"production-deployment-and-worker-api-smoke-green","scope":"exact-MAST-deployment-and-read-only-health-policy","mutation_probes":"not_run","oidc_scope":"smoke-only"}\n' \
-            "$GITHUB_REPOSITORY" "$DEPLOYED_SHA" "$GITHUB_RUN_ID" > deployment-attestation.json
+          python3 - <<'PYTHON'
+          import datetime as dt
+          import json
+          import os
+          import pathlib
+          import re
+
+          marker = 'MAST_OWN_DEPLOYMENT_HEARTBEAT='
+          lines = [line[len(marker):] for line in pathlib.Path('worker-api-smoke.log').read_text().splitlines()
+                   if line.startswith(marker)]
+          if len(lines) != 1:
+              raise SystemExit('Exact MAST own-worker heartbeat receipt missing or ambiguous')
+          def unique_pairs(pairs):
+              value = {}
+              for key, item in pairs:
+                  if key in value:
+                      raise ValueError('duplicate receipt key')
+                  value[key] = item
+              return value
+          r = json.loads(lines[0], object_pairs_hook=unique_pairs)
+          expected = os.environ['DEPLOYED_SHA']
+          if (not re.fullmatch('[a-f0-9]{40}', expected) or not isinstance(r, dict)
+                  or set(r) != {'schema','revision','source','lastTickAt',
+                  'heartbeatAgeSeconds','scheduler','ecosystemSmokeEligibility','downstream'}
+                  or r['schema'] != 'mast-own-deployment-heartbeat/v1' or r['revision'] != expected
+                  or r['source'] != 'durable-r2' or r['scheduler'] != 'operational'
+                  or type(r['heartbeatAgeSeconds']) is not int or not 0 <= r['heartbeatAgeSeconds'] <= 90):
+              raise SystemExit('Exact MAST own-worker heartbeat receipt unverified')
+          timestamp = dt.datetime.fromisoformat(r['lastTickAt'].replace('Z', '+00:00'))
+          age = dt.datetime.now(dt.timezone.utc) - timestamp
+          if not dt.timedelta(seconds=-5) <= age <= dt.timedelta(seconds=95):
+              raise SystemExit('Exact MAST own-worker heartbeat receipt stale or future-dated')
+          downstream = r['downstream']
+          if (not isinstance(downstream, dict) or set(downstream) != {'hive','rams'}
+                  or any(state not in ('ready','standby','unverified') for state in downstream.values())):
+              raise SystemExit('MAST downstream lifecycle receipt unverified')
+          eligible = ('unverified' if 'unverified' in downstream.values() else
+                      'deferred-standby' if 'standby' in downstream.values() else 'ready')
+          if r['ecosystemSmokeEligibility'] != eligible:
+              raise SystemExit('MAST downstream lifecycle eligibility mismatch')
+          attestation = {'repository': os.environ['GITHUB_REPOSITORY'], 'sha': expected,
+              'workflow_run': os.environ['GITHUB_RUN_ID'], 'service': 'MAST',
+              'status': 'production-deployment-and-own-worker-heartbeat-green',
+              'scope': 'exact-MAST-native-deployment-and-own-durable-heartbeat',
+              'mutation_probes': 'not_run', 'ecosystem_smoke': 'not_run',
+              'ecosystem_smoke_eligibility': eligible, 'release_decision': 'unverified',
+              'own_worker_heartbeat': r}
+          pathlib.Path('deployment-attestation.json').write_text(json.dumps(attestation, sort_keys=True) + '\n')
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as f:
+              f.write('ecosystem_smoke_eligibility=' + eligible + '\n')
+          print('MAST own deployment heartbeat verified; separate ecosystem smoke eligibility: ' + eligible)
+          PYTHON
       - name: Retain post-deployment launch evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -124,7 +177,7 @@ jobs:
   dispatch_governance_smoke:
     name: Dispatch final HIVE governance smoke
     needs: [watch]
-    if: ${{ needs.watch.result == 'success' }}
+    if: ${{ needs.watch.result == 'success' && needs.watch.outputs.ecosystem_smoke_eligibility == 'ready' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

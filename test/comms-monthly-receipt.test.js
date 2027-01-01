@@ -28,7 +28,7 @@ async function fixture(t, mode) {
       if (mode === "dry") saved.dry_run = true;
       if (mode === "partial") saved.status = "partial";
       if (mode === "missing") saved.stages = stages.slice(1);
-      if (mode === "bad-stage") saved.stages = [{...stages[0], ok: false}, ...stages.slice(1)];
+      if (["bad-stage", "delayed-bad-stage"].includes(mode)) saved.stages = [{...stages[0], ok: false}, ...stages.slice(1)];
       if (mode === "wrong-month") saved.window_key = "monthly:2000-01";
       if (mode === "future") saved.completed_at = new Date(now.getTime() + 86400000).toISOString();
       if (mode === "normal") {res.writeHead(200);res.end(JSON.stringify({ok:true, permanent:true, runType:"monthly", stages}));return;}
@@ -42,7 +42,9 @@ async function fixture(t, mode) {
       reads += 1;
       if (mode === "denied") {res.writeHead(403);res.end();return;}
       res.writeHead(200, { "content-type": "application/json" });
-      const run = mode === "running-then-complete" && reads === 1 ? {...saved, status:"running"} : saved;
+      const pending = mode === "running-then-complete" && reads === 1
+        || ["delayed-complete", "delayed-bad-stage"].includes(mode) && reads <= 3;
+      const run = pending ? {...saved, status:"running"} : saved;
       res.end(JSON.stringify({ok: true, service: "comms-hub", status:{enabled:true, retentionPolicyHealthy:true, runs:[run]}}));
     }
   });
@@ -92,3 +94,24 @@ for (const mode of ["stalled-headers","stalled-body","running-then-complete","no
     }
   });
 }
+
+test("monthly housekeeping reconciles exact completion beyond the old 12-second readback window", async t => {
+  const started = Date.now();
+  const { result, requests, summary } = await fixture(t, "delayed-complete");
+  assert.ok(Date.now() - started >= 12_000);
+  assert.equal(result.ok, true);
+  assert.equal(requests.filter(r => r.startsWith("POST")).length, 1);
+  assert.equal(requests.filter(r => r.startsWith("GET")).length, 4);
+  assert.equal(summary.housekeepingReceipt.source, "durable-status-readback");
+  assert.equal(summary.housekeepingReceipt.runId, "hkr_synthetic");
+});
+
+test("monthly housekeeping holds a delayed terminal receipt with an incomplete stage and never replays", async t => {
+  const started = Date.now();
+  const { result, requests, summary } = await fixture(t, "delayed-bad-stage");
+  assert.ok(Date.now() - started >= 12_000);
+  assert.equal(result.ok, false);
+  assert.equal(requests.filter(r => r.startsWith("POST")).length, 1);
+  assert.equal(requests.filter(r => r.startsWith("GET")).length, 4);
+  assert.equal(summary.housekeepingReceipt, undefined);
+});

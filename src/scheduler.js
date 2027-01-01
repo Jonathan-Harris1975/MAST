@@ -20,6 +20,7 @@ import { createVaultWakeIO, vaultWakeEnabled } from "./vault-wake-io.js";
 import { advanceVaultIdle } from "./vault-idle-control.js";
 import { createVaultIdleIO, vaultIdleEnabled } from "./vault-idle-io.js";
 import { createVaultRuntimeLane, budgetedVaultFetch } from "./vault-runtime-lane.js";
+import { verifyOwnDeploymentHeartbeat } from "./mast-deployment-heartbeat.js";
 
 const MAILBOX_CLEANUP_JOB = "onecom-mailbox-cleanup";
 const CLEANUP_ACCOUNTS = ["info", "admin", "newsletter"];
@@ -642,6 +643,18 @@ async function readR2Json(key) {
 
 async function readR2State() {
   return readR2Json(r2StateConfig.key);
+}
+
+// This deliberately reads the persisted object afresh (not hydrated local
+// state) and never invokes runDueJobs, saveState, or service lifecycle actions.
+export async function readOwnDeploymentHeartbeat(expectedSha) {
+  if (CONFIG.stateBackend !== "r2" || !r2StateConfigured ||
+      r2StateConfig.bucket !== "metasystem" || r2StateConfig.key !== "state/mast/scheduler-state.json") {
+    throw new Error("mast-durable-heartbeat-backend-unverified");
+  }
+  const deployedSha = resolveDeployedRevision();
+  if (deployedSha !== expectedSha) throw new Error("mast-runtime-revision-unverified");
+  return verifyOwnDeploymentHeartbeat(await readR2State(), expectedSha, deployedSha);
 }
 
 export async function loadOperatorControl() {
@@ -1976,9 +1989,13 @@ async function reconcileMonthlyHousekeeping(job, runKey, startedAt, headers, ori
   if (!match) return null;
   const windowKey = `monthly:${match[1]}`;
   const url = new URL("/comms-hub/maintenance/status", job.url);
-  const signal = AbortSignal.timeout(12_000);
+  // AIMS can durably finish after the original 60-second response timeout.
+  // Allow a bounded additional minute for the *read-only* exact-window receipt,
+  // preserving the one-shot mutation and every terminal validation below.
+  const signal = AbortSignal.timeout(60_000);
+  const maxAttempts = 12;
   try {
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       const response = await fetchWithRetry(url, { method: "GET", headers, redirect: "error", signal },
         { ...CONFIG, requestRetries: 0, requestTimeoutMs: 5_000 });
       if (!response.ok) return null;
@@ -2002,7 +2019,7 @@ async function reconcileMonthlyHousekeeping(job, runKey, startedAt, headers, ori
         return { response, responseText, receipt: { source: "durable-status-readback", originalHttpStatus,
           runId: run.id, windowKey, startedAt: run.started_at, completedAt: run.completed_at } };
       }
-      if (attempt < 2) await abortableSleep(1_000, undefined, { signal });
+      if (attempt + 1 < maxAttempts) await abortableSleep(5_000, undefined, { signal });
     }
   } catch {
     // The original uncertain outcome remains a failure; never dispatch again.

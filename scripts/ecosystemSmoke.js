@@ -271,10 +271,11 @@ function pendingReleaseOnly(body) {
 async function main() {
   const workerMode = process.argv[2] === '--worker';
   const skipProductionManager = workerMode && process.argv[4] === '--skip-production-manager';
+  const ownDeploymentHeartbeat = workerMode && process.argv[4] === '--own-deployment-heartbeat';
   const functionalProbes = !workerMode && process.argv[2] === '--functional-probes';
-  const expectedArgc = workerMode ? (skipProductionManager ? 5 : 4) : (functionalProbes ? 3 : 2);
+  const expectedArgc = workerMode ? ((skipProductionManager || ownDeploymentHeartbeat) ? 5 : 4) : (functionalProbes ? 3 : 2);
   if (process.argv.length !== expectedArgc) {
-    throw new Error('Usage: ecosystemSmoke.js [--functional-probes | --worker EXPECTED_MAST_SHA [--skip-production-manager]]');
+    throw new Error('Usage: ecosystemSmoke.js [--functional-probes | --worker EXPECTED_MAST_SHA [--skip-production-manager | --own-deployment-heartbeat]]');
   }
   readOnlyRequests = !functionalProbes;
   allowSessionExchange = !workerMode;
@@ -285,6 +286,22 @@ async function main() {
       throw new Error('The selected Koyeb Worker is not running the expected MAST Git SHA');
     }
     await readAcceptanceSchedule(expectedSha);
+    if (ownDeploymentHeartbeat) {
+      const { readOwnDeploymentHeartbeat } = await import('../src/scheduler.js');
+      // Wait only for a fresh ordinary scheduler tick; do not wake either
+      // downstream service or execute a scheduler job to manufacture evidence.
+      for (let attempt = 0; attempt < 6; attempt++) {
+        try {
+          const receipt = await readOwnDeploymentHeartbeat(expectedSha.toLowerCase());
+          console.log('MAST_OWN_DEPLOYMENT_HEARTBEAT=' + JSON.stringify(receipt));
+          return;
+        } catch {
+          if (attempt === 5) throw new Error('MAST exact durable scheduler heartbeat is unverified');
+          await new Promise(resolve => setTimeout(resolve, 5000));
+        }
+      }
+      throw new Error('MAST exact durable scheduler heartbeat is unverified');
+    }
   }
   const aimsApiBase = process.env.AIMS_PRIVATE_MESH === 'true'
     ? new URL(aimsBaseUrl()) : configuredBaseUrl('AIMS_BASE_URL', aimsBaseUrl());
