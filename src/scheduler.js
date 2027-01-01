@@ -1762,6 +1762,7 @@ export function resultSummary(result) {
       ramsIdleActivityTerminal: true, ramsIdleActivityStartedAt: result.ramsIdleActivityStartedAt,
     } : {}),
     ...(result.job === MAILBOX_CLEANUP_JOB ? { mailboxCleanupOutcome: result.mailboxCleanupOutcome || null } : {}),
+    ...(result.housekeepingReceipt ? { housekeepingReceipt: result.housekeepingReceipt } : {}),
     ...(result.job === "comms-hub-weekly-intelligence-reflection" ? {
       reflectionOutcome: result.responsePolicy?.observations?.find((entry) => entry.type === "weeklyIntelligenceReflection") || null,
     } : {}),
@@ -1965,6 +1966,48 @@ export async function fetchWithRetry(url, options, config) {
   }
 
   throw lastError || new Error("Request failed before response was created");
+}
+
+// Monthly housekeeping is a one-shot mutating request. A lost response can
+// follow a successful durable commit. Reconcile only the exact fresh monthly
+// receipt, through the existing authenticated read-only AIMS status route.
+async function reconcileMonthlyHousekeeping(job, runKey, startedAt, headers, originalHttpStatus) {
+  const match = /^comms-hub-monthly-housekeeping:Europe\/London:(\d{4}-\d{2})-\d{2}:\d{2}:\d{2}$/.exec(runKey);
+  if (!match) return null;
+  const windowKey = `monthly:${match[1]}`;
+  const url = new URL("/comms-hub/maintenance/status", job.url);
+  const signal = AbortSignal.timeout(12_000);
+  try {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const response = await fetchWithRetry(url, { method: "GET", headers, redirect: "error", signal },
+        { ...CONFIG, requestRetries: 0, requestTimeoutMs: 5_000 });
+      if (!response.ok) return null;
+      const data = await response.json();
+      if (data?.ok !== true || data.service !== "comms-hub" || data.status?.enabled !== true ||
+          data.status.retentionPolicyHealthy !== true || !Array.isArray(data.status.runs)) return null;
+      const matches = data.status.runs.filter(run => run?.window_key === windowKey);
+      if (matches.length > 1) return null;
+      const run = matches[0];
+      if (run && run.status !== "running") {
+        const started = Date.parse(run.started_at), completed = Date.parse(run.completed_at);
+        if (run.status !== "complete" || run.dry_run !== false || run.run_type !== "monthly" ||
+            typeof run.id !== "string" || !run.id.startsWith("hkr_") ||
+            !Number.isFinite(started) || !Number.isFinite(completed) ||
+            started < startedAt.getTime() || completed < started || completed > Date.now() ||
+            !Array.isArray(run.stages)) return null;
+        const payload = { ok: true, permanent: true, runType: "monthly", stages: run.stages.map(stage =>
+          ({ name: stage?.name, ok: stage?.ok })) };
+        const responseText = JSON.stringify(payload);
+        if (!evaluateResponsePolicy(job.responsePolicy, responseText, { at: startedAt }).ok) return null;
+        return { response, responseText, receipt: { source: "durable-status-readback", originalHttpStatus,
+          runId: run.id, windowKey, startedAt: run.started_at, completedAt: run.completed_at } };
+      }
+      if (attempt < 2) await abortableSleep(1_000, undefined, { signal });
+    }
+  } catch {
+    // The original uncertain outcome remains a failure; never dispatch again.
+  }
+  return null;
 }
 
 export function responseReportsFailure(responseText = "") {
@@ -2491,13 +2534,15 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
     // headers can arrive even if the acknowledgement never finishes.
     const admissionBudget = job.asyncStatus?.boundAdmissionToCutoff ? asyncObservationBudget(job, new Date()) : null;
     const admissionSignal = admissionBudget ? AbortSignal.timeout(admissionBudget.timeoutMs) : null;
-    const requestSignal = job.websiteDiscoveryRecurring ? AbortSignal.timeout(30_000) : admissionSignal;
+    const monthlyHousekeeping = job.id === "comms-hub-monthly-housekeeping";
+    const requestSignal = job.websiteDiscoveryRecurring ? AbortSignal.timeout(30_000) : monthlyHousekeeping
+      ? AbortSignal.timeout(CONFIG.requestTimeoutMs) : admissionSignal;
     const admissionDeadline = Object.assign(
       new Error(`${job.id} stopped awaiting admission at observer handoff; upstream outcome unverified`),
       { code: "async-admission-unverified" },
     );
     if (admissionBudget?.timeoutMs === 0) throw admissionDeadline;
-    let response, responseText;
+    let response, responseText, housekeepingReceipt;
     try {
       response = await fetchWithRetry(job.url, {
         method: job.method,
@@ -2509,7 +2554,10 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
       responseText = job.websiteDiscoveryRecurring ? await readWebsiteDiscoveryResponse(response) : await response.text();
     } catch (error) {
       if (admissionSignal?.aborted) throw admissionDeadline;
-      throw error;
+      if (!monthlyHousekeeping) throw error;
+      const verified = await reconcileMonthlyHousekeeping(job, runKey, startedAt, requestHeaders, response?.status ?? null);
+      if (!verified) throw error;
+      ({ response, responseText, receipt: housekeepingReceipt } = verified);
     }
     const httpOk = job.websiteDiscoveryRecurring ? response.status === 200 : response.ok;
     const operationJob = httpOk ? await waitForAimsOperation(job, responseText) : null;
@@ -2560,6 +2608,7 @@ export async function runJob(job, { at = new Date(), trigger = "scheduled", forc
       } : null,
       responsePolicy,
       providerReportedFailure,
+      ...(housekeepingReceipt ? { housekeepingReceipt } : {}),
       ...(cleanupJob ? { mailboxCleanupOutcome: cleanupOutcome } : {}),
       payload: payload || null,
       startedAt: startedAt.toISOString(),
@@ -3163,3 +3212,4 @@ export async function getStatus() {
 export function findJob(id) {
   return jobs.find((job) => job.id === id);
 }
+
