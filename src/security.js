@@ -1,4 +1,4 @@
-import { isAimsPrivateMeshOrigin } from "./service-origins.js";
+import { PRIVATE_AIMS_ORIGIN } from "./service-origins.js";
 
 export function isProductionEnvironment(value) {
   return ["production", "prod"].includes(String(value || "").trim().toLowerCase());
@@ -12,7 +12,7 @@ export function assertProductionSecurityConfig({ appEnv, allowPublicManualRuns, 
   if (!stateStatus?.ready || !stateStatus?.durable || stateStatus?.backend !== "r2") {
     throw new Error("Production MAST requires a configured, ready R2 state backend before the scheduler can start.");
   }
-  if (aimsPrivateMesh && !isAimsPrivateMeshOrigin(aimsOrigin)) {
+  if (aimsPrivateMesh && aimsOrigin !== PRIVATE_AIMS_ORIGIN) {
     throw new Error("AIMS_PRIVATE_MESH requires the provisioned AIMS private origin.");
   }
   if (aimsOrigin && new URL(aimsOrigin).protocol !== "https:" && !aimsPrivateMesh) {

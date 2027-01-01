@@ -94,7 +94,8 @@ test("private AIMS selection is fail-closed; purge and managed probes retain exa
     assert.throws(() => acceptanceAimsOrigin(env), /AIMS/);
   }
   assert.equal(acceptanceAimsOrigin({ AIMS_PRIVATE_MESH: "true", AIMS_BASE_URL: origin }), origin);
-  assert.doesNotThrow(() => assertProductionSecurityConfig({ appEnv: "production", stateStatus, aimsOrigin: origin, aimsPrivateMesh: true }));
+  assert.doesNotThrow(() => assertProductionSecurityConfig({ appEnv: "production", stateStatus, aimsOrigin: "http://aims.zeroth-kara.internal:3000", aimsPrivateMesh: true }));
+  assert.throws(() => assertProductionSecurityConfig({ appEnv: "production", stateStatus, aimsOrigin: origin, aimsPrivateMesh: true }), /private origin/);
   assert.throws(() => assertProductionSecurityConfig({ appEnv: "production", stateStatus, aimsOrigin: origin }), /HTTPS/);
   assert.throws(() => assertProductionSecurityConfig({ appEnv: "production", stateStatus, aimsOrigin: "http://external.example", aimsPrivateMesh: true }), /private origin/);
   try {
@@ -114,5 +115,18 @@ test("private AIMS selection is fail-closed; purge and managed probes retain exa
     assert.deepEqual(purge.responsePolicy.checks.map(check => [check.path, check.value]), [["ok",true],["mode","purge_everything"]]);
   } finally {
     for (const [k,v] of Object.entries(prior)) restoreEnv(k,v);
+  }
+});
+
+
+test("production AIMS scheduler and standalone audit acceptance pin exact canonical private origin", async () => {
+  const { acceptanceAimsOrigin } = await import("../scripts/monthlyAuditAcceptance.js");
+  const exact = "http://aims.zeroth-kara.internal:3000";
+  for (const select of [aimsBaseUrl, acceptanceAimsOrigin]) {
+    assert.equal(select({ NODE_ENV: "production", AIMS_PRIVATE_MESH: "true", AIMS_BASE_URL: exact }), exact);
+    for (const env of [{}, { AIMS_PRIVATE_MESH: "true", AIMS_BASE_URL: "http://aims.alt.internal:3000" }, { AIMS_PRIVATE_MESH: "false", AIMS_BASE_URL: "https://other.example" }]) {
+      assert.throws(() => select({ NODE_ENV: "production", ...env }), /AIMS/);
+    }
+    assert.equal(select({ NODE_ENV: "production", AIMS_PRIVATE_MESH: "false", AIMS_BASE_URL: HISTORICAL_AIMS_ORIGIN }), HISTORICAL_AIMS_ORIGIN);
   }
 });
