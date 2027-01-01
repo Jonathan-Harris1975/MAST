@@ -19,6 +19,8 @@ function runStateLoad(env) {
 test("R2 state load fails closed on transport errors instead of hydrating an empty ledger", async () => {
   const result = await runStateLoad({
     APP_ENV: "production",
+    AIMS_PRIVATE_MESH: "true",
+    AIMS_BASE_URL: "http://aims.zeroth-kara.internal:3000",
     RAMS_PRIVATE_MESH: "true",
     RAMS_BASE_URL: "http://rams.static-helaina.internal:8000",
     MAST_STATE_BACKEND: "r2",

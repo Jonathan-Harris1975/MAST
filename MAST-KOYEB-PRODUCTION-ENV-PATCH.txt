@@ -11,7 +11,8 @@ CRON_ADMIN_TOKEN={{ secret.CRON_ADMIN_TOKEN }}
 
 # Canonical AIMS service origin. All AIMS jobs and health probes derive from this value.
 # Origin only; do not append a path, query string or fragment.
-AIMS_BASE_URL=https://zeroth-kara-jonathanharris-3296ed37.koyeb.app
+AIMS_PRIVATE_MESH=true
+AIMS_BASE_URL=http://aims.zeroth-kara.internal:3000
 AIMS_API_KEY={{ secret.AIMS_API_KEY }}
 RMS_API_KEY={{ secret.RMS_API_KEY }}
 # Explicitly pin RAMS to the verified Koyeb service mesh.

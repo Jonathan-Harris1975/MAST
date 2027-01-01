@@ -1,4 +1,5 @@
 export const DEFAULT_AIMS_BASE_URL = "https://zeroth-kara-jonathanharris-3296ed37.koyeb.app";
+export const PRIVATE_AIMS_ORIGIN = "http://aims.zeroth-kara.internal:3000";
 
 function configuredOrigin(envName, fallback, env = process.env) {
   const raw = String(env[envName] || fallback || "").trim();
@@ -33,6 +34,13 @@ export function isAimsPrivateMeshOrigin(origin) {
 
 export function aimsBaseUrl(env = process.env) {
   const origin = configuredOrigin("AIMS_BASE_URL", DEFAULT_AIMS_BASE_URL, env);
+  const production = ["production", "prod"].includes(String(env.APP_ENV || env.NODE_ENV || "").trim().toLowerCase());
+  if (production && env.AIMS_PRIVATE_MESH === "true" && (!env.AIMS_BASE_URL || origin !== PRIVATE_AIMS_ORIGIN)) {
+    throw new Error("Production AIMS_PRIVATE_MESH requires the exact provisioned AIMS private origin");
+  }
+  if (production && env.AIMS_PRIVATE_MESH !== "true" && (env.AIMS_PRIVATE_MESH !== "false" || !env.AIMS_BASE_URL || origin !== DEFAULT_AIMS_BASE_URL)) {
+    throw new Error("Production AIMS requires explicit private selection or exact authorised rollback");
+  }
   if (env.AIMS_PRIVATE_MESH === "true") {
     if (!env.AIMS_BASE_URL || !isAimsPrivateMeshOrigin(origin)) {
       throw new Error("AIMS_PRIVATE_MESH requires the provisioned AIMS internal service on port 3000");

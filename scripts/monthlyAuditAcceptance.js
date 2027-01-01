@@ -5,6 +5,13 @@ export function acceptanceAimsOrigin(env = process.env) {
   const raw = String(env.AIMS_BASE_URL || 'https://zeroth-kara-jonathanharris-3296ed37.koyeb.app').trim().replace(/\/+$/, '');
   const url = new URL(raw);
   if (url.origin !== raw || url.username || url.password) throw new Error('Invalid AIMS acceptance origin');
+  const production = ['production','prod'].includes(String(env.APP_ENV || env.NODE_ENV || '').trim().toLowerCase());
+  if (production && env.AIMS_PRIVATE_MESH === 'true' && (!env.AIMS_BASE_URL || raw !== 'http://aims.zeroth-kara.internal:3000')) {
+    throw new Error('Production AIMS acceptance requires the exact provisioned private origin');
+  }
+  if (production && env.AIMS_PRIVATE_MESH !== 'true' && (env.AIMS_PRIVATE_MESH !== 'false' || !env.AIMS_BASE_URL || raw !== 'https://zeroth-kara-jonathanharris-3296ed37.koyeb.app')) {
+    throw new Error('Production AIMS acceptance requires explicit private selection or exact authorised rollback');
+  }
   if (env.AIMS_PRIVATE_MESH === 'true') {
     if (!env.AIMS_BASE_URL || !/^http:\/\/aims\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.internal:3000$/.test(raw)) {
       throw new Error('AIMS_PRIVATE_MESH requires the provisioned AIMS internal service on port 3000');
