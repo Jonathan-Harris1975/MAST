@@ -26,6 +26,24 @@ test("exact own durable deployment heartbeat is valid while RAMS/HIVE can be int
   row.services.hive.lastError="unknown";
   assert.equal(verifyOwnDeploymentHeartbeat(row,SHA,SHA,NOW).ecosystemSmokeEligibility,"unverified");
 });
+test("known persisted v1 ledger remains valid without migration, while unknown versions fail closed", () => {
+  const old = {...snapshot(),version:1,startedAt:new Date(NOW-86_400_000).toISOString(),
+    lastRunKeys:{"comms-hub-monthly-housekeeping":"comms-hub-monthly-housekeeping:Europe/London:2027-01-01:04:00"},
+    intervalLastRunAt:{},recentResults:[],failureStreaks:{},reviewQueue:[],completedMonthlyAudits:{},
+    monthlyAuditNotices:{},opsEventCustody:[],ramsPowerIntent:null};
+  old.services = { aims:{state:"online",lastError:null},rams:{state:"online",lastError:null},
+    hive:{state:"standby",lastError:null} };
+  const original = JSON.stringify(old);
+  const r=verifyOwnDeploymentHeartbeat(old,SHA,SHA,NOW);
+  assert.equal(r.ecosystemSmokeEligibility,"deferred-standby");
+  assert.deepEqual(r.downstream,{hive:"standby",rams:"ready"});
+  assert.equal(JSON.stringify(old),original);
+  for (const version of [undefined, null, 0, 3, "1", "2", true, {}])
+    assert.throws(()=>verifyOwnDeploymentHeartbeat({...old,version},SHA,SHA,NOW),/durable-revision/);
+  assert.throws(()=>verifyOwnDeploymentHeartbeat({...old,revision:"b".repeat(40)},SHA,SHA,NOW),/durable-revision/);
+  assert.throws(()=>verifyOwnDeploymentHeartbeat({...old,lastTickAt:new Date(NOW-91_000).toISOString()},SHA,SHA,NOW),/durable-heartbeat/);
+  assert.throws(()=>verifyOwnDeploymentHeartbeat({...old,operator:{schedulerEnabled:true,maintenanceMode:true}},SHA,SHA,NOW),/scheduler-not-operational/);
+});
 test("wrong native/ledger SHA, stale/future heartbeat, absent tick or disabled scheduler cannot certify own deployment", () => {
   for (const [row, deployed, reason] of [
     [snapshot(), "b".repeat(40), /runtime-revision/],
@@ -48,7 +66,8 @@ test("real worker heartbeat path GETs only canonical durable state through SAGE 
     MAST_SAGE_EDGE_URL:"https://sage.jonathan-harris.online", MAST_SAGE_RUNTIME_TOKEN:"a".repeat(43),
     MAST_STATE_BACKEND:"r2", R2_BUCKET_META_SYSTEM:"metasystem"
   };
-  const row = snapshot(Date.now());
+  // The live scheduler retains the known v1 ledger schema across hydration.
+  const row = {...snapshot(Date.now()),version:1};
   const code = `
     import assert from 'node:assert/strict';
     let calls = [];
