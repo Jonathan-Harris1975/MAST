@@ -24,7 +24,7 @@ jobs:
       - name: Verify pinned Node/npm toolchain
         run: |
           test "$(node --version)" = "v$(node -p 'require("./package.json").engines.node')"
-          test "$(npm --version)" = "10.9.9"
+          test "$(npm --version)" = "11.21.3"
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Verify governed MAST job registry
         run: npm run staging:gate -- --registry-only

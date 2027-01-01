@@ -45,7 +45,7 @@ jobs:
       - name: Test pinned Node/npm toolchain
         run: |
           test "$(node --version)" = "v$(node -p 'require("./package.json").engines.node')"
-          test "$(npm --version)" = "10.9.9"
+          test "$(npm --version)" = "11.21.3"
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run verify
       - name: Enforce health endpoint performance SLO
@@ -66,7 +66,7 @@ jobs:
       - run: docker build -t mast:ci .
       - name: Verify Node runtime and boot API inside production image
         run: |
-          docker run --rm mast:ci node -e "const major=Number(process.versions.node.split('.')[0]); if (major !== 22) process.exit(1);"
+          docker run --rm mast:ci node -e "const major=Number(process.versions.node.split('.')[0]); if (major !== 26) process.exit(1);"
           docker run -d --name mast-ci-api -p 18000:8000 \
             -e APP_ENV=development \
             -e MAST_STATE_BACKEND=local \

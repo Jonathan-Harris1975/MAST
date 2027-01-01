@@ -152,7 +152,7 @@ Docker validation mirrors CI:
 
 ```bash
 docker build -t mast:ci .
-docker run --rm mast:ci node -e "const major=Number(process.versions.node.split('.')[0]); if (major !== 22) process.exit(1);"
+docker run --rm mast:ci node -e "const major=Number(process.versions.node.split('.')[0]); if (major !== 26) process.exit(1);"
 ```
 
 The CI workflow additionally boots the image with local state, checks `/health`, then scans the actual `mast:ci` image for fixable High/Critical OS and library vulnerabilities. The pinned Trivy gate ignores vulnerabilities for which no upstream fix exists and retains its table report for 90 days; fixable High/Critical findings fail CI. A matching local scan is `trivy image --ignore-unfixed --vuln-type os,library --severity HIGH,CRITICAL --exit-code 1 mast:ci`.
