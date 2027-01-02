@@ -167,7 +167,7 @@ jobs:
         if: ${{ steps.direct_merge.outputs.receipt_name != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-routine-merge-receipts
+          name: ${{ steps.direct_merge.outputs.receipt_name }}
           path: native-routine-merge.json
           if-no-files-found: error
           retention-days: 90

@@ -19,8 +19,6 @@ SOURCE_WORKFLOWS = {".github/workflows/ci.yml", ".github/workflows/codeql.yml",
                     ".github/workflows/security.yml", ".github/workflows/item6-hardening.yml",
                     ".github/workflows/production-readiness.yml", ".github/workflows/ebook-subsystem-ci.yml"}
 FILENAME = "native-routine-merge.json"
-AGGREGATE_NAME = "native-routine-merge-receipts"
-MAX_ARTIFACT_MEMBER = 131072
 FIELDS = {"schema_version", "repository_slug", "pr_number", "head_sha", "base_sha",
           "merge_sha", "producer_run_id", "producer_run_attempt", "producer_sha",
           "source_run_id", "source_run_attempt", "merge_method"}
@@ -76,69 +74,42 @@ def build_receipt(pr, result, method, slug, context, event, checkout):
 def receipt_name(number, head):
     return f"native-routine-merge-{number}-{head}"
 
-def _read_receipts(path):
-    """Read a single receipt or an aggregate of per-merge receipts."""
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if isinstance(data, dict):
-        return [data]
-    if isinstance(data, list) and all(isinstance(row, dict) for row in data):
-        return data
-    return None
-
 def retain_direct_receipt(pr, result, method, slug):
     """Best-effort evidence only AFTER success; failure can never retry a merge.
 
-    Receipts are workflow_run-only because the trusted producer run context is
-    required to bind the merge to its exact source CI run. On any other trigger
-    the merge still happens, so the loss of attribution is logged rather than
-    hidden. Each merge also gets a unique per-PR/per-head receipt for local
-    inspection; when a second merge occurs in the same run the receipts are
-    aggregated in FILENAME, and the workflow publishes that aggregate under a
-    stable artifact name so every row remains verifiable instead of naming one
-    artifact after the last receipt.
+    The immutable workflow_run event binds this producer to exactly one source
+    PR and head. The single artifact is named for that PR/head; aggregating
+    other receipts would break this exact custody contract. On unavailable or
+    ambiguous evidence the merge remains successful, but attribution is unknown.
     """
     try:
         if os.environ.get("GITHUB_EVENT_NAME") != "workflow_run":
-            print(f"Direct routine merge for PR #{pr.get('number') if isinstance(pr, dict) else None} "
-                  "succeeded without a workflow_run producer context; native receipts are "
-                  "workflow_run-only and this merge's attribution remains unknown.")
+            print("Direct routine merge succeeded without workflow_run producer context; "
+                  "native receipts are workflow_run-only and attribution remains unknown.")
             return
         event_path = Path(os.environ["GITHUB_EVENT_PATH"])
         if event_path.stat().st_size > 1_000_000:
-            print(f"Direct routine merge for PR #{pr.get('number') if isinstance(pr, dict) else None} "
-                  "succeeded but its event payload is too large to retain a receipt; "
+            print("Direct routine merge succeeded; producer event exceeds receipt limit; "
                   "attribution remains unknown.")
             return
         event = json.loads(event_path.read_text())
         checkout = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, timeout=5).strip()
         receipt = build_receipt(pr, result, method, slug, os.environ, event, checkout)
         if receipt is None:
-            print(f"Direct routine merge for PR #{pr.get('number') if isinstance(pr, dict) else None} "
-                  "succeeded but did not produce a terminal exact receipt; attribution remains unknown.")
+            print("Direct routine merge succeeded without an exact causal receipt; "
+                  "attribution remains unknown.")
             return
-        name = receipt_name(receipt["pr_number"], receipt["head_sha"])
-        Path(FILENAME).parent.joinpath(name).write_text(
-            json.dumps(receipt, sort_keys=True, separators=(",", ":")), encoding="utf-8")
-        existing = _read_receipts(FILENAME)
-        if existing is None:
-            payload = receipt
-        elif any(row.get("pr_number") == receipt["pr_number"]
-                 and row.get("head_sha") == receipt["head_sha"] for row in existing):
-            payload = receipt
-        else:
-            payload = existing + [receipt]
-            print(f"Direct routine merge for PR #{receipt['pr_number']} succeeded; retained the prior "
-                  f"receipt in {FILENAME} as an aggregate with {len(payload)} receipts and wrote "
-                  f"the per-merge receipt {name}.")
-        with open(FILENAME, "w", encoding="utf-8") as output:
-            json.dump(payload, output, sort_keys=True, separators=(",", ":"))
+        try:
+            with open(FILENAME, "x", encoding="utf-8") as output:
+                json.dump(receipt, output, sort_keys=True, separators=(",", ":"))
+        except FileExistsError:
+            print("Direct routine merge succeeded; an existing receipt cannot be replaced "
+                  "or aggregated; no new attribution evidence was emitted.")
+            return
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-            output.write("receipt_name=" + name + "\n")
-    except Exception as exc:
-        print(f"Direct routine merge succeeded; native receipt unavailable for {pr.get('number') if isinstance(pr, dict) else None}; attribution remains unknown: {exc}")
+            output.write("receipt_name=" + receipt_name(receipt["pr_number"], receipt["head_sha"]) + "\n")
+    except Exception:
+        print("Direct routine merge succeeded; native receipt unavailable; attribution remains unknown.")
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *_args):
@@ -168,7 +139,7 @@ def download_artifact(slug, ident, digest, token):
     if len(raw) > 131072 or "sha256:" + hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError("artifact digest mismatch")
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-        if archive.namelist() != [FILENAME] or archive.getinfo(FILENAME).file_size > MAX_ARTIFACT_MEMBER:
+        if archive.namelist() != [FILENAME] or archive.getinfo(FILENAME).file_size > 8192:
             raise ValueError("artifact shape denied")
         return json.loads(archive.read(FILENAME))
 
@@ -245,47 +216,19 @@ def verify_receipt(pr, event, read, comments, download=None):
                 or event["checks"].get("head_sha") != head or event["deployment"].get("runtime_verified") is not True
                 or event["deployment"].get("revision") != merge_sha):
             return None
+        name = receipt_name(number, head)
+        payload = read("/actions/artifacts?" + urllib.parse.urlencode({"name": name, "per_page": 100}))
+        rows = payload.get("artifacts") if isinstance(payload,dict) else None
+        if not isinstance(rows,list) or payload.get("total_count") != 1 or len(rows) != 1:
+            return None
+        artifact=rows[0]; provenance=artifact.get("workflow_run") or {}
+        if (artifact.get("name") != name or artifact.get("expired") is not False or not pos(artifact.get("id"))
+                or not pos(provenance.get("id")) or not sha(provenance.get("head_sha"))
+                or provenance.get("head_branch") != "main"):
+            return None
         if download is None:
             download = lambda ident,digest: download_artifact(slug,ident,digest,os.environ.get("GH_TOKEN",""))
-
-        def load(name):
-            payload = read("/actions/artifacts?" + urllib.parse.urlencode({"name": name, "per_page": 100}))
-            rows = payload.get("artifacts") if isinstance(payload,dict) else None
-            if not isinstance(rows,list) or payload.get("total_count") != 1 or len(rows) != 1:
-                return None
-            artifact=rows[0]; provenance=artifact.get("workflow_run") or {}
-            if (artifact.get("name") != name or artifact.get("expired") is not False or not pos(artifact.get("id"))
-                    or not pos(provenance.get("id")) or not sha(provenance.get("head_sha"))
-                    or provenance.get("head_branch") != "main"):
-                return None
-            downloaded=download(artifact["id"],artifact.get("digest"))
-            if isinstance(downloaded, list):
-                matches=[row for row in downloaded
-                        if isinstance(row,dict) and row.get("pr_number")==number
-                        and row.get("head_sha")==head]
-                if len(matches)!=1:
-                    return None
-                downloaded=matches[0]
-            if not isinstance(downloaded,dict):
-                return None
-            return artifact, downloaded
-
-        found=None
-        # Prefer the stable aggregate artifact published by the workflow; fall
-        # back to the older per-receipt artifact names for receipts published
-        # before the aggregate existed.
-        for name in (AGGREGATE_NAME, receipt_name(number, head)):
-            try:
-                candidate=load(name)
-            except (OSError,ValueError,KeyError,TypeError,AttributeError,zipfile.BadZipFile):
-                candidate=None
-            if candidate is not None:
-                found=candidate
-                break
-        if found is None:
-            return None
-        artifact, receipt = found
-        provenance = artifact.get("workflow_run") or {}
+        receipt=download(artifact["id"],artifact.get("digest"))
         if (not isinstance(receipt,dict) or set(receipt) != FIELDS or receipt["schema_version"] != 1
                 or (receipt["repository_slug"],receipt["pr_number"],receipt["head_sha"],receipt["base_sha"],receipt["merge_sha"])
                     != (slug,number,head,base,merge_sha)
