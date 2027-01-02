@@ -362,6 +362,87 @@ class RecoverMainCITests(unittest.TestCase):
                 self.assertFalse(recovery.recover())
                 self.assertEqual(self.github.posts, [])
 
+    def test_automatic_skipped_only_deployment_is_not_an_exact_success(self):
+        self.completed_inventory()
+        workflow = recovery.DOWNSTREAM_WORKFLOWS[REPO]
+        self.github.runs[workflow] = [run(workflow, event="workflow_run", conclusion="skipped")]
+        with patch("builtins.print") as output:
+            self.assertFalse(recovery.recover())
+        self.assertTrue(any("exact verification remains held" in str(call) for call in output.call_args_list))
+        self.assertEqual(self.github.posts, [])
+
+    def test_passive_skipped_only_recovery_requires_one_exact_claim(self):
+        self.assertTrue(recovery.SKIPPED_ONLY_PASSIVE_VERIFICATION <= recovery.DIRECT_VERIFICATION.keys())
+        for repository in sorted(recovery.SKIPPED_ONLY_PASSIVE_VERIFICATION):
+            workflow = recovery.DIRECT_VERIFICATION[repository]
+            with self.subTest(repository=repository), patch.object(recovery, "REPO", repository), patch.dict(
+                    os.environ, {"GITHUB_WORKFLOW_REF": repository + "/.github/workflows/trusted-automation.yml@refs/heads/main"}):
+                self.github.calls.clear()
+                self.github.artifacts = []
+                self.completed_inventory()
+                self.github.runs = {name: [dict(row, head_repository={"full_name": repository}) for row in rows]
+                                    for name, rows in self.github.runs.items() if name in recovery.REQUIRED_WORKFLOWS[repository]}
+                self.github.runs[workflow] = [run(workflow, event="workflow_run", conclusion="skipped",
+                                                  head_repository={"full_name": repository})]
+                self.assertTrue(self.plan_and_dispatch())
+                self.assertEqual(self.last_claim["kind"], "deployment_verification")
+                self.assertEqual(self.last_claim["requested_workflows"], [workflow])
+                self.assertEqual(len(self.github.posts), 1)
+                self.assertEqual(self.github.posts[0][2], {"ref": "main", "inputs": {"expected_deployment_sha": SHA}})
+                with patch.object(recovery, "download_receipt", return_value=self.last_claim):
+                    with self.assertRaisesRegex(recovery.RecoveryHold, "attempt receipt exists"):
+                        recovery.recover()
+                self.assertEqual(len(self.github.posts), 1)
+
+    def test_skipped_recovery_never_retries_a_real_attempt_or_wakes_hive_ui(self):
+        for repository in recovery.DIRECT_VERIFICATION:
+            workflow = recovery.DIRECT_VERIFICATION[repository]
+            with self.subTest(repository=repository), patch.object(recovery, "REPO", repository), patch.dict(
+                    os.environ, {"GITHUB_WORKFLOW_REF": repository + "/.github/workflows/trusted-automation.yml@refs/heads/main"}):
+                self.github.calls.clear()
+                self.github.artifacts = []
+                self.completed_inventory()
+                self.github.runs = {name: [dict(row, head_repository={"full_name": repository}) for row in rows]
+                                    for name, rows in self.github.runs.items() if name in recovery.REQUIRED_WORKFLOWS[repository]}
+                skipped = run(workflow, event="workflow_run", conclusion="skipped", head_repository={"full_name": repository})
+                for existing in [
+                    run(workflow, event="workflow_dispatch", conclusion="skipped", head_repository={"full_name": repository}),
+                    run(workflow, status="in_progress", conclusion=None, head_repository={"full_name": repository}),
+                    run(workflow, conclusion="failure", head_repository={"full_name": repository}),
+                    run(workflow, conclusion="cancelled", head_repository={"full_name": repository}),
+                    run(workflow, conclusion="success", head_repository={"full_name": repository}),
+                ]:
+                    self.github.runs[workflow] = [skipped, dict(existing, id=72)]
+                    self.assertFalse(recovery.recover())
+                if repository == "Jonathan-Harris1975/HIVE-UI":
+                    self.github.runs[workflow] = [skipped]
+                    self.assertFalse(recovery.recover())
+                self.assertEqual(self.github.posts, [])
+
+    def test_passive_skipped_only_keeps_grace_and_rechecks_after_claim(self):
+        repository = "Jonathan-Harris1975/MAST"
+        workflow = recovery.DIRECT_VERIFICATION[repository]
+        with patch.object(recovery, "REPO", repository), patch.dict(os.environ, {
+                "GITHUB_WORKFLOW_REF": repository + "/.github/workflows/trusted-automation.yml@refs/heads/main"}):
+            self.completed_inventory(recent=True)
+            self.github.runs = {name: [dict(row, head_repository={"full_name": repository}) for row in rows]
+                                for name, rows in self.github.runs.items() if name in recovery.REQUIRED_WORKFLOWS[repository]}
+            skipped = run(workflow, event="workflow_run", conclusion="skipped", head_repository={"full_name": repository})
+            self.github.runs[workflow] = [skipped]
+            self.assertFalse(recovery.recover())
+            for name in recovery.REQUIRED_WORKFLOWS[repository]:
+                self.github.runs[name][0]["updated_at"] = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+            self.assertTrue(recovery.recover())
+            receipt = json.loads(self.receipt_path.read_text())
+            self.github.artifacts = [{"id": 5, "name": recovery.claim_name(SHA, receipt["kind"]), "expired": False,
+                "workflow_run": {"id": 12, "head_branch": "main", "repository_id": 3, "head_repository_id": 3}}]
+            self.github.run["head_repository"] = {"full_name": repository}
+            self.github.runs[workflow].append(dict(skipped, id=72, status="queued", conclusion=None))
+            with patch.object(recovery, "download_receipt", return_value=receipt), patch.dict(
+                    os.environ, {"MAIN_CI_CLAIM_ARTIFACT_ID": "5"}):
+                self.assertFalse(recovery.dispatch_claimed())
+            self.assertEqual(self.github.posts, [])
+
     def test_missing_ci_completion_time_cannot_authorise_chain_reemission(self):
         self.completed_inventory()
         del self.github.runs["ci.yml"][0]["updated_at"]

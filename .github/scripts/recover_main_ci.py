@@ -58,6 +58,12 @@ DIRECT_VERIFICATION = {
     "Jonathan-Harris1975/MAST": "koyeb-deployment-watch.yml",
     "Jonathan-Harris1975/RAMS": "koyeb-deployment-watch.yml",
 }
+# Only existing passive, verification-only consumers may recover an automatic
+# skipped-only observation. HIVE-UI integration can authenticate/wake HIVE.
+# Never broaden DIRECT_VERIFICATION or re-emit CI with production side effects.
+SKIPPED_ONLY_PASSIVE_VERIFICATION = frozenset({
+    "Jonathan-Harris1975/IRS", "Jonathan-Harris1975/MAST", "Jonathan-Harris1975/RAMS",
+})
 TRUSTED_RECOVERY_JOBS = {
     ".github/workflows/trusted-automation.yml": "recover_main_ci",
     ".github/workflows/exact-main-evidence-reconciler.yml": "reconcile",
@@ -285,8 +291,16 @@ def missing_downstream(sha, inventory):
     latest = [max(rows, key=lambda row: row["id"]) for rows in inventory.values()]
     if any(row.get("status") != "completed" or row.get("conclusion") != "success" for row in latest):
         return False
-    if recorded_runs(workflow, sha, downstream=True):
-        return False
+    downstream_runs = recorded_runs(workflow, sha, downstream=True)
+    if downstream_runs:
+        # A skipped automatic consumer did not execute. Preserve real attempts
+        # (including manual skips, cancellations and incomplete observations).
+        if not all(row.get("event") == "workflow_run" and row.get("status") == "completed"
+                   and row.get("conclusion") == "skipped" for row in downstream_runs):
+            return False
+        if REPO not in SKIPPED_ONLY_PASSIVE_VERIFICATION or REPO not in DIRECT_VERIFICATION:
+            print(f"Main {sha}: only skipped automatic deployment records; exact verification remains held")
+            return False
     # Give the native workflow_run consumer time to appear. Existing schedules
     # reconcile later; no polling loop or fresh schedule is introduced.
     for row in latest:
