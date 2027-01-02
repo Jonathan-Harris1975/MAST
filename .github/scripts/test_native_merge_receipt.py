@@ -149,6 +149,59 @@ class ReceiptTests(unittest.TestCase):
             text = " ".join(str(call.args[0]) for call in log.call_args_list if call.args)
             self.assertIn("workflow_run-only", text)
 
+    def test_verify_finds_earlier_pr_in_stable_aggregate(self):
+        pr2 = {**self.pr, "number": 5,
+               "head": {"sha": "e" * 40, "repo": {"full_name": self.slug}},
+               "merge_commit_sha": "f" * 40}
+        run2 = {**self.run, "id": 7, "head_sha": "e" * 40,
+                "pull_requests": [{"number": 5, "head": {"sha": "e" * 40}}]}
+        trigger2 = {"action": "completed", "workflow_run": run2}
+        result2 = {"merged": True, "sha": "f" * 40}
+        receipt2 = n.build_receipt(pr2, result2, "SQUASH", self.slug,
+                                  self.context, trigger2, self.producer_sha)
+        self.assertIsNotNone(receipt2)
+        with tempfile.TemporaryDirectory() as tmp:
+            self._retain(self.pr, self.result, self.trigger, tmp)
+            second, _ = self._retain(pr2, result2, trigger2, tmp)
+        aggregate = second if isinstance(second, list) else [second]
+        name = n.AGGREGATE_NAME
+        rows = dict(self.rows)
+        rows[f"/actions/artifacts?name={name}&per_page=100"] = {
+            "total_count": 1,
+            "artifacts": [{
+                "id": 9,
+                "name": name,
+                "expired": False,
+                "digest": "sha256:" + "e" * 64,
+                "workflow_run": {"id": 5, "head_sha": self.producer_sha,
+                                 "head_branch": "main"},
+            }],
+        }
+        result = n.verify_receipt(self.pr, self.event, rows.__getitem__, [],
+                                 lambda *_: aggregate)
+        self.assertEqual(result["verified"], True)
+        self.assertEqual(result["receipt_artifact_id"], 9)
+        self.assertEqual(result["source_run_id"], self.receipt["source_run_id"])
+
+    def test_workflow_publishes_aggregate_under_stable_name(self):
+        workflow = Path(__file__).resolve().parents[2] / ".github/workflows/trusted-automation.yml"
+        text = workflow.read_text()
+        self.assertIn("name: native-routine-merge-receipts", text)
+        self.assertNotIn("name: ${{ steps.direct_merge.outputs.receipt_name }}", text)
+
+    def test_download_artifact_accepts_large_aggregate_member(self):
+        payload = json.dumps({"padding": "x" * 9000}).encode()
+        self.assertGreater(len(payload), 8192)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr(n.FILENAME, payload)
+        raw = buf.getvalue()
+        digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+        with patch("native_merge_receipt.urllib.request.build_opener") as opener:
+            opener.return_value.open.return_value = io.BytesIO(raw)
+            self.assertEqual(n.download_artifact(self.slug, 7, digest, "test-only"),
+                             json.loads(payload))
+
     def test_verify_accepts_aggregate_receipt_list(self):
         other = {**self.receipt, "pr_number": 5, "head_sha": "e" * 40}
         result = n.verify_receipt(self.pr, self.event, self.rows.__getitem__, [],

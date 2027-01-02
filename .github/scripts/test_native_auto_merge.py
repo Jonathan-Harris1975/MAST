@@ -180,7 +180,10 @@ class NativeAutoMergePolicyTests(unittest.TestCase):
             self.assertEqual(native_merge.protected_clean_merge(22, self.sha, "SQUASH"), "merged")
         retain.assert_called_once()
         args, _kwargs = retain.call_args
-        self.assertEqual(args[0]["number"], 22)
+        # The exact pre-merge payload and merge result must reach the real
+        # builder; its acceptance is covered by the two-merge and stable
+        # aggregate tests in test_native_merge_receipt.py.
+        self.assertEqual(args[0], self.pr)
         self.assertEqual(args[1], receipt)
 
     def test_human_hold_prevents_and_revokes_native_auto_merge(self):
