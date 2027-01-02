@@ -87,12 +87,12 @@ def retain_direct_receipt(pr, result, method, slug):
         receipt = build_receipt(pr, result, method, slug, os.environ, event, checkout)
         if receipt is None:
             return
-        with open(FILENAME, "x", encoding="utf-8") as output:
+        with open(FILENAME, "w", encoding="utf-8") as output:
             json.dump(receipt, output, sort_keys=True, separators=(",", ":"))
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             output.write("receipt_name=" + receipt_name(receipt["pr_number"], receipt["head_sha"]) + "\n")
-    except Exception:
-        print("Direct routine merge succeeded; native receipt unavailable; attribution remains unknown.")
+    except Exception as exc:
+        print(f"Direct routine merge succeeded; native receipt unavailable for {pr.get('number') if isinstance(pr, dict) else None}; attribution remains unknown: {exc}")
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *_args):
