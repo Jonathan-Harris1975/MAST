@@ -91,6 +91,71 @@ class ReceiptTests(unittest.TestCase):
             self.assertEqual(n.download_artifact(self.slug,7,digest,"test-only"),self.receipt)
             opener.return_value.open.return_value=io.BytesIO(raw)
             with self.assertRaises(ValueError):n.download_artifact(self.slug,7,"sha256:"+"a"*64,"test-only")
+    def _retain(self, pr, result, trigger, tmp=None):
+        if tmp is None:
+            with tempfile.TemporaryDirectory() as tmp:
+                return self._retain(pr, result, trigger, tmp)
+        event = Path(tmp) / "event.json"
+        event.write_text(json.dumps(trigger))
+        output = Path(tmp) / "output"
+        with patch.object(n, "FILENAME", str(Path(tmp) / n.FILENAME)), \
+             patch.object(n.subprocess, "check_output", return_value=self.producer_sha + "\n"), \
+             patch.dict(os.environ, {
+                 **self.context,
+                 "GITHUB_EVENT_NAME": "workflow_run",
+                 "GITHUB_EVENT_PATH": str(event),
+                 "GITHUB_OUTPUT": str(output),
+                 "GITHUB_SHA": self.producer_sha,
+             }, clear=False):
+            n.retain_direct_receipt(pr, result, "SQUASH", self.slug)
+        return json.loads((Path(tmp) / n.FILENAME).read_text()), output.read_text()
+
+    def test_retain_success_writes_receipt_and_output(self):
+        payload, output = self._retain(self.pr, self.result, self.trigger)
+        self.assertEqual(payload, self.receipt)
+        self.assertEqual(output.strip(), "receipt_name=" + n.receipt_name(4, self.head))
+
+    def test_second_merge_does_not_replace_first_receipt(self):
+        pr2 = {**self.pr, "number": 5,
+               "head": {"sha": "e" * 40, "repo": {"full_name": self.slug}},
+               "merge_commit_sha": "f" * 40}
+        run2 = {**self.run, "id": 7, "head_sha": "e" * 40,
+                "pull_requests": [{"number": 5, "head": {"sha": "e" * 40}}]}
+        trigger2 = {"action": "completed", "workflow_run": run2}
+        result2 = {"merged": True, "sha": "f" * 40}
+        receipt2 = n.build_receipt(pr2, result2, "SQUASH", self.slug,
+                                  self.context, trigger2, self.producer_sha)
+        self.assertIsNotNone(receipt2)
+        with tempfile.TemporaryDirectory() as tmp:
+            first, _ = self._retain(self.pr, self.result, self.trigger, tmp)
+            second, _ = self._retain(pr2, result2, trigger2, tmp)
+            receipts = second if isinstance(second, list) else [second]
+            self.assertEqual({row["pr_number"] for row in receipts}, {4, 5})
+            self.assertIn(first, receipts)
+
+    def test_retain_non_workflow_run_warns_without_writing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "output"
+            with patch.object(n, "FILENAME", str(Path(tmp) / n.FILENAME)), \
+                 patch.dict(os.environ, {
+                     "GITHUB_EVENT_NAME": "workflow_dispatch",
+                     "GITHUB_EVENT_PATH": "/missing",
+                     "GITHUB_OUTPUT": str(output),
+                 }, clear=False), \
+                 patch("builtins.print") as log:
+                n.retain_direct_receipt(self.pr, self.result, "SQUASH", self.slug)
+            self.assertFalse((Path(tmp) / n.FILENAME).exists())
+            self.assertFalse(output.exists())
+            text = " ".join(str(call.args[0]) for call in log.call_args_list if call.args)
+            self.assertIn("workflow_run-only", text)
+
+    def test_verify_accepts_aggregate_receipt_list(self):
+        other = {**self.receipt, "pr_number": 5, "head_sha": "e" * 40}
+        result = n.verify_receipt(self.pr, self.event, self.rows.__getitem__, [],
+                                 lambda *_: [self.receipt, other])
+        self.assertEqual(result["verified"], True)
+        self.assertEqual(result["source_run_id"], self.receipt["source_run_id"])
+
     def test_best_effort_write_failure_no_exception(self):
         with patch.dict(os.environ,{"GITHUB_EVENT_NAME":"workflow_run","GITHUB_EVENT_PATH":"/definitely-not-existent"}):
             n.retain_direct_receipt(self.pr,self.result,"SQUASH",self.slug)

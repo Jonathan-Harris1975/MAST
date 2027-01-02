@@ -74,23 +74,65 @@ def build_receipt(pr, result, method, slug, context, event, checkout):
 def receipt_name(number, head):
     return f"native-routine-merge-{number}-{head}"
 
+def _read_receipts(path):
+    """Read a single receipt or an aggregate of per-merge receipts."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if isinstance(data, dict):
+        return [data]
+    if isinstance(data, list) and all(isinstance(row, dict) for row in data):
+        return data
+    return None
+
 def retain_direct_receipt(pr, result, method, slug):
-    """Best-effort evidence only AFTER success; failure can never retry a merge."""
+    """Best-effort evidence only AFTER success; failure can never retry a merge.
+
+    Receipts are workflow_run-only because the trusted producer run context is
+    required to bind the merge to its exact source CI run. On any other trigger
+    the merge still happens, so the loss of attribution is logged rather than
+    hidden. Each merge also gets a unique per-PR/per-head receipt; when a second
+    merge occurs in the same run the existing receipt is aggregated rather than
+    overwritten, and both remain observable in the uploaded artifact.
+    """
     try:
         if os.environ.get("GITHUB_EVENT_NAME") != "workflow_run":
+            print(f"Direct routine merge for PR #{pr.get('number') if isinstance(pr, dict) else None} "
+                  "succeeded without a workflow_run producer context; native receipts are "
+                  "workflow_run-only and this merge's attribution remains unknown.")
             return
         event_path = Path(os.environ["GITHUB_EVENT_PATH"])
         if event_path.stat().st_size > 1_000_000:
+            print(f"Direct routine merge for PR #{pr.get('number') if isinstance(pr, dict) else None} "
+                  "succeeded but its event payload is too large to retain a receipt; "
+                  "attribution remains unknown.")
             return
         event = json.loads(event_path.read_text())
         checkout = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, timeout=5).strip()
         receipt = build_receipt(pr, result, method, slug, os.environ, event, checkout)
         if receipt is None:
+            print(f"Direct routine merge for PR #{pr.get('number') if isinstance(pr, dict) else None} "
+                  "succeeded but did not produce a terminal exact receipt; attribution remains unknown.")
             return
+        name = receipt_name(receipt["pr_number"], receipt["head_sha"])
+        Path(FILENAME).parent.joinpath(name).write_text(
+            json.dumps(receipt, sort_keys=True, separators=(",", ":")), encoding="utf-8")
+        existing = _read_receipts(FILENAME)
+        if existing is None:
+            payload = receipt
+        elif any(row.get("pr_number") == receipt["pr_number"]
+                 and row.get("head_sha") == receipt["head_sha"] for row in existing):
+            payload = receipt
+        else:
+            payload = existing + [receipt]
+            print(f"Direct routine merge for PR #{receipt['pr_number']} succeeded; retained the prior "
+                  f"receipt in {FILENAME} as an aggregate with {len(payload)} receipts and wrote "
+                  f"the per-merge receipt {name}.")
         with open(FILENAME, "w", encoding="utf-8") as output:
-            json.dump(receipt, output, sort_keys=True, separators=(",", ":"))
+            json.dump(payload, output, sort_keys=True, separators=(",", ":"))
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-            output.write("receipt_name=" + receipt_name(receipt["pr_number"], receipt["head_sha"]) + "\n")
+            output.write("receipt_name=" + name + "\n")
     except Exception as exc:
         print(f"Direct routine merge succeeded; native receipt unavailable for {pr.get('number') if isinstance(pr, dict) else None}; attribution remains unknown: {exc}")
 
@@ -212,6 +254,13 @@ def verify_receipt(pr, event, read, comments, download=None):
         if download is None:
             download = lambda ident,digest: download_artifact(slug,ident,digest,os.environ.get("GH_TOKEN",""))
         receipt=download(artifact["id"],artifact.get("digest"))
+        if isinstance(receipt, list):
+            matches=[row for row in receipt
+                     if isinstance(row,dict) and row.get("pr_number")==number
+                     and row.get("head_sha")==head]
+            if len(matches)!=1:
+                return None
+            receipt=matches[0]
         if (not isinstance(receipt,dict) or set(receipt) != FIELDS or receipt["schema_version"] != 1
                 or (receipt["repository_slug"],receipt["pr_number"],receipt["head_sha"],receipt["base_sha"],receipt["merge_sha"])
                     != (slug,number,head,base,merge_sha)

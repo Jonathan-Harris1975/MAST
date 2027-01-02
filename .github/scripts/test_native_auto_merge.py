@@ -136,10 +136,12 @@ class NativeAutoMergePolicyTests(unittest.TestCase):
             "labels": [{"name": "autonomy:admitted"}],
         }
         self.pr = {
+            "number": 22,
             "state": "open",
             "draft": False,
             "base": {"ref": "main"},
             "mergeable": True,
+            "mergeable_state": "clean",
             "head": {"sha": self.sha},
             "labels": [{"name": "autonomy:admitted"}],
         }
@@ -166,6 +168,20 @@ class NativeAutoMergePolicyTests(unittest.TestCase):
             native_merge.reconcile(self.summary)
 
         enable.assert_not_called()
+
+    def test_protected_clean_merge_retains_exact_receipt(self):
+        receipt = {"merged": True, "sha": "c" * 40}
+        with (
+            patch.object(native_merge, "request", side_effect=[self.pr, receipt]),
+            patch.object(native_merge, "retain_direct_receipt") as retain,
+            patch.object(native_merge, "admission_check", return_value=(True, True)),
+            patch.object(native_merge, "required_admission_rule_active", return_value=True),
+        ):
+            self.assertEqual(native_merge.protected_clean_merge(22, self.sha, "SQUASH"), "merged")
+        retain.assert_called_once()
+        args, _kwargs = retain.call_args
+        self.assertEqual(args[0]["number"], 22)
+        self.assertEqual(args[1], receipt)
 
     def test_human_hold_prevents_and_revokes_native_auto_merge(self):
         summary = {
