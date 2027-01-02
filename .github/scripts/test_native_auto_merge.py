@@ -2,8 +2,11 @@
 """Regression tests for exact-head native admission and the MAST hold policy."""
 from __future__ import annotations
 
+import json
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 os.environ.setdefault("REPO", "Jonathan-Harris1975/MAST")
@@ -12,6 +15,7 @@ os.environ.setdefault("ADMISSION_TOKEN", "unit-test")
 
 import autonomy_admission_check as admission_check  # noqa: E402
 import native_auto_merge as native_merge  # noqa: E402
+import native_merge_receipt as receipt_mod  # noqa: E402
 
 
 class MastRenovateToolchainTests(unittest.TestCase):
@@ -169,22 +173,71 @@ class NativeAutoMergePolicyTests(unittest.TestCase):
 
         enable.assert_not_called()
 
-    def test_protected_clean_merge_retains_exact_receipt(self):
-        receipt = {"merged": True, "sha": "c" * 40}
-        with (
-            patch.object(native_merge, "request", side_effect=[self.pr, receipt]),
-            patch.object(native_merge, "retain_direct_receipt") as retain,
-            patch.object(native_merge, "admission_check", return_value=(True, True)),
-            patch.object(native_merge, "required_admission_rule_active", return_value=True),
-        ):
-            self.assertEqual(native_merge.protected_clean_merge(22, self.sha, "SQUASH"), "merged")
-        retain.assert_called_once()
-        args, _kwargs = retain.call_args
-        # The exact pre-merge payload and merge result must reach the real
-        # builder; its acceptance is covered by the two-merge and stable
-        # aggregate tests in test_native_merge_receipt.py.
-        self.assertEqual(args[0], self.pr)
-        self.assertEqual(args[1], receipt)
+    def test_protected_clean_merge_retains_real_receipt(self):
+        slug = "Jonathan-Harris1975/MAST"
+        base = "e" * 40
+        merge = "c" * 40
+        producer_sha = "d" * 40
+        pr = {
+            "number": 22,
+            "user": {"login": "renovate[bot]", "type": "Bot"},
+            "base": {"ref": "main", "sha": base},
+            "head": {"sha": self.sha, "repo": {"full_name": slug}},
+            "merged": True,
+            "merged_by": {"login": "github-actions[bot]", "type": "Bot"},
+            "merge_commit_sha": merge,
+            "state": "open", "draft": False, "mergeable": True,
+            "mergeable_state": "clean",
+            "labels": [{"name": "autonomy:admitted"}],
+        }
+        run = {
+            "id": 6, "run_attempt": 1, "head_sha": self.sha,
+            "head_repository": {"full_name": slug},
+            "event": "pull_request", "status": "completed", "conclusion": "success",
+            "actor": {"login": "renovate[bot]", "type": "Bot"},
+            "triggering_actor": {"login": "renovate[bot]", "type": "Bot"},
+            "path": ".github/workflows/ci.yml",
+            "pull_requests": [{"number": 22, "head": {"sha": self.sha}}],
+        }
+        trigger = {"action": "completed", "workflow_run": run}
+        context = {
+            "GITHUB_EVENT_NAME": "workflow_run", "GITHUB_REF": "refs/heads/main",
+            "GITHUB_SHA": producer_sha, "GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "5",
+            "GITHUB_WORKFLOW_REF": slug + "/" + receipt_mod.WORKFLOW + "@refs/heads/main",
+            "GITHUB_REPOSITORY": slug,
+        }
+        result = {"merged": True, "sha": merge}
+        with tempfile.TemporaryDirectory() as tmp:
+            event_path = Path(tmp) / "event.json"
+            event_path.write_text(json.dumps(trigger))
+            output = Path(tmp) / "output"
+            aggregate = Path(tmp) / receipt_mod.FILENAME
+
+            # Exercise the real receipt path end to end: the caller hands the
+            # fresh pre-merge PR and the merge result to the genuine
+            # retain_direct_receipt, which builds the receipt from them.
+            with patch.object(receipt_mod, "FILENAME", str(aggregate)), \
+                 patch.object(receipt_mod.subprocess, "check_output",
+                              return_value=producer_sha + "\n"), \
+                 patch.dict(os.environ, {
+                     **context, "GITHUB_EVENT_PATH": str(event_path),
+                     "GITHUB_OUTPUT": str(output),
+                 }, clear=False), \
+                 patch.object(native_merge, "REPO", slug), \
+                 patch.object(native_merge, "request", side_effect=[pr, result]), \
+                 patch.object(native_merge, "admission_check", return_value=(True, True)), \
+                 patch.object(native_merge, "required_admission_rule_active", return_value=True):
+                self.assertEqual(
+                    native_merge.protected_clean_merge(22, self.sha, "SQUASH"), "merged")
+
+            written = json.loads(aggregate.read_text())
+            self.assertEqual(written["pr_number"], 22)
+            self.assertEqual(written["head_sha"], self.sha)
+            self.assertEqual(written["merge_sha"], merge)
+            self.assertEqual(written["producer_run_id"], 5)
+            self.assertEqual(written["source_run_id"], 6)
+            self.assertIn("receipt_name=" + receipt_mod.receipt_name(22, self.sha),
+                          output.read_text())
 
     def test_human_hold_prevents_and_revokes_native_auto_merge(self):
         summary = {
